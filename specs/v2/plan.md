@@ -1,6 +1,6 @@
 ---
 version: 2
-status: planning
+status: building
 build: sequential
 ---
 

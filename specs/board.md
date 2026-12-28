@@ -1,10 +1,10 @@
 # Board
 
-## v2: planning (sequential)
+## v2: building (sequential)
 
 | Ticket | Status | Depends on | Wave | Evidence |
 |---|---|---|---|---|
-| 01-backend-checks | ready | none | 1 | |
+| 01-backend-checks | building | none | 1 | |
 | 02-address-and-port | ready | 01 | 2 | |
 | 03-chats-kept | ready | 02 | 3 | |
 | 04-chats-apart | ready | 03 | 4 | |
