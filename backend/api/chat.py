@@ -327,7 +327,7 @@ async def delete_last_messages(
         if not success:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Failed to delete messages (session not found or insufficient messages)",
+                detail="Failed to delete messages (session not found or insufficient messages)",
             )
 
         logger.info(f"Deleted last {count} messages from session: {session_id}")

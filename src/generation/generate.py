@@ -788,7 +788,7 @@ class AnswerGenerator:
             answer = self._expand_citations(answer, contexts)
 
         # Remove any trailing incomplete sentences
-        if answer and not answer[-1] in ".!?\"'":
+        if answer and answer[-1] not in ".!?\"'":
             # Find last complete sentence
             for delimiter in [". ", "! ", "? "]:
                 last_idx = answer.rfind(delimiter)

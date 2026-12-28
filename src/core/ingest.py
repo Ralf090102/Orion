@@ -27,19 +27,20 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from datetime import datetime
 from difflib import SequenceMatcher
 from functools import lru_cache
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Optional
+from typing import TYPE_CHECKING, Any
 
 from tqdm import tqdm
 
 # Local imports
 from src.retrieval.embeddings import EmbeddingManager
-from src.retrieval.vector_store import ChromaVectorStore, FileType, create_vector_store
+from src.retrieval.vector_store import ChromaVectorStore, create_vector_store
 from src.utilities.config import ChunkerType
 from src.utilities.utils import ensure_config, log_debug, log_error, log_info, log_warning
 
@@ -142,7 +143,7 @@ class JSONLoader:
         try:
             from langchain_core.documents import Document
 
-            with open(self.file_path, "r", encoding="utf-8") as f:
+            with open(self.file_path, encoding="utf-8") as f:
                 data = json.load(f)
 
             # Convert JSON to formatted text
@@ -174,7 +175,7 @@ class MarkdownLoader:
         try:
             from langchain_core.documents import Document
 
-            with open(self.file_path, "r", encoding="utf-8") as f:
+            with open(self.file_path, encoding="utf-8") as f:
                 text = f.read()
 
             return [
@@ -200,7 +201,7 @@ class CSVLoader:
 
             from langchain_core.documents import Document
 
-            with open(self.file_path, "r", encoding="utf-8") as f:
+            with open(self.file_path, encoding="utf-8") as f:
                 reader = csv.reader(f)
                 rows = list(reader)
 
@@ -311,7 +312,7 @@ class RTFLoader:
             from langchain_core.documents import Document
             from striprtf.striprtf import rtf_to_text
 
-            with open(self.file_path, "r", encoding="utf-8", errors="ignore") as f:
+            with open(self.file_path, encoding="utf-8", errors="ignore") as f:
                 rtf_content = f.read()
 
             text = rtf_to_text(rtf_content)
@@ -500,7 +501,7 @@ class DocumentMetadata:
 class DocumentProcessor:
     """Handles document loading and preprocessing"""
 
-    def __init__(self, config: Optional["OrionConfig"] = None):
+    def __init__(self, config: OrionConfig | None = None):
         self.config = ensure_config(config)
 
     def load_document(self, file_path: str | Path) -> list[Document]:
@@ -583,7 +584,7 @@ class DocumentProcessor:
 class TextPreprocessor:
     """Handles text normalization and deduplication"""
 
-    def __init__(self, config: Optional["OrionConfig"] = None):
+    def __init__(self, config: OrionConfig | None = None):
         self.config = ensure_config(config)
         self.preprocessing_config = self.config.rag.preprocessing
         self.similarity_threshold = self.preprocessing_config.similarity_threshold
@@ -748,7 +749,7 @@ class TextPreprocessor:
 class TextChunker:
     """Handles different text chunking strategies"""
 
-    def __init__(self, config: Optional["OrionConfig"] = None):
+    def __init__(self, config: OrionConfig | None = None):
         self.config = ensure_config(config)
         self.chunking_config = self.config.rag.chunking
 
@@ -854,8 +855,8 @@ class DocumentIngestor:
 
     def __init__(
         self,
-        vector_store: Optional[ChromaVectorStore] = None,
-        config: Optional["OrionConfig"] = None,
+        vector_store: ChromaVectorStore | None = None,
+        config: OrionConfig | None = None,
     ):
         """
         Initialize document ingestor.
@@ -1148,7 +1149,7 @@ class DocumentIngestor:
 # ========== CONVENIENCE FUNCTIONS ==========
 def ingest_documents(
     source_path: str | Path,
-    config: Optional["OrionConfig"] = None,
+    config: OrionConfig | None = None,
     clear_existing: bool = False,
     skip_existing: bool = False,
     recursive: bool = True,
@@ -1190,7 +1191,7 @@ def get_supported_formats() -> dict[str, str]:
     return SUPPORTED_EXTENSIONS.copy()
 
 
-def clear_knowledge_base(config: Optional["OrionConfig"] = None) -> bool:
+def clear_knowledge_base(config: OrionConfig | None = None) -> bool:
     """
     Clear all data from the knowledge base.
 
@@ -1209,8 +1210,8 @@ def clear_knowledge_base(config: Optional["OrionConfig"] = None) -> bool:
 
 
 def ingest_with_watchdog(
-    watch_paths: Optional[list[str]] = None,
-    config: Optional["OrionConfig"] = None,
+    watch_paths: list[str] | None = None,
+    config: OrionConfig | None = None,
 ) -> tuple[DocumentIngestor, Any]:
     """
     Create ingestor and file watcher for incremental ingestion.

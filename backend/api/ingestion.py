@@ -9,7 +9,6 @@ import time
 import uuid
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 
@@ -17,11 +16,11 @@ from backend.dependencies import get_config_dependency, reset_retriever
 from backend.models.ingestion import (
     ClearRequest,
     ClearResponse,
+    IngestionStats,
+    IngestionTask,
     IngestRequest,
     IngestResponse,
     IngestTaskResponse,
-    IngestionStats,
-    IngestionTask,
     WatchdogResponse,
     WatchdogStartRequest,
     WatchdogStatusResponse,
@@ -38,10 +37,10 @@ router = APIRouter()
 
 # ========== TASK TRACKER (IN-MEMORY) ==========
 # In production, use Redis or database for persistence
-_ingestion_tasks: Dict[str, IngestionTask] = {}
+_ingestion_tasks: dict[str, IngestionTask] = {}
 
 # ========== WATCHDOG MANAGER (SINGLETON) ==========
-_file_watcher: Optional[FileWatcher] = None
+_file_watcher: FileWatcher | None = None
 
 
 def _create_task(path: str) -> str:

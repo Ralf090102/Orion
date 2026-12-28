@@ -16,17 +16,18 @@ Official Docs: https://github.com/QwenLM/Qwen3-TTS
 """
 
 import json
+import logging
 import re
 import threading
-import torch
+import time
+from collections.abc import Generator
+from dataclasses import dataclass
+from enum import Enum
+from pathlib import Path
+
 import numpy as np
 import soundfile as sf
-import time
-import logging
-from pathlib import Path
-from typing import Generator, Iterator, Optional, Dict, Tuple, List, Literal
-from dataclasses import dataclass, asdict
-from enum import Enum
+import torch
 
 logger = logging.getLogger(__name__)
 
@@ -104,9 +105,9 @@ class VoiceEmbedding:
     sample_rate: int
     duration: float
     created_at: float
-    ref_text: Optional[str] = None  # Reference text for ICL mode
+    ref_text: str | None = None  # Reference text for ICL mode
     source: str = "cloned"  # "cloned" or "designed"
-    voice_description: Optional[str] = None  # For designed voices
+    voice_description: str | None = None  # For designed voices
 
 
 class Qwen3Manager:
@@ -155,15 +156,15 @@ class Qwen3Manager:
         # Multi-model state (only 1 loaded at a time for VRAM)
         self._base_model = None  # Base model for voice cloning
         self._design_model = None  # VoiceDesign model for voice generation
-        self._current_model_type: Optional[ModelType] = None
+        self._current_model_type: ModelType | None = None
 
         self.device = self._get_device()
-        self.model_loaded_at: Optional[float] = None
-        self.last_used_at: Optional[float] = None
+        self.model_loaded_at: float | None = None
+        self.last_used_at: float | None = None
 
         # Voice cache
-        self.voice_embeddings: Dict[str, VoiceEmbedding] = {}
-        self._voice_prompts: Dict[str, object] = {}  # voice_id -> VoiceClonePromptItem
+        self.voice_embeddings: dict[str, VoiceEmbedding] = {}
+        self._voice_prompts: dict[str, object] = {}  # voice_id -> VoiceClonePromptItem
 
         # Storage directory for cloned voice audio samples
         self.voices_dir = Path(__file__).parent.parent.parent.parent / "data" / "tts" / "cloned_voices"
@@ -173,15 +174,15 @@ class Qwen3Manager:
         # Stats per model type
         self.synthesis_count = 0
         self.total_synthesis_time = 0.0
-        self._stats_by_model: Dict[ModelType, Dict] = {
+        self._stats_by_model: dict[ModelType, dict] = {
             ModelType.BASE: {"count": 0, "time": 0.0},
             ModelType.DESIGN: {"count": 0, "time": 0.0},
         }
 
         # Background loading
-        self._loading_thread: Optional[threading.Thread] = None
-        self._loading_error: Optional[Exception] = None
-        self._loading_model_type: Optional[ModelType] = None
+        self._loading_thread: threading.Thread | None = None
+        self._loading_error: Exception | None = None
+        self._loading_model_type: ModelType | None = None
 
         logger.info(f"Qwen3Manager initialized (device: {self.device})")
         logger.info(f"Auto-unload: {self.qwen3_config.auto_unload} " f"(timeout: {self.qwen3_config.unload_timeout_seconds}s)")
@@ -499,7 +500,7 @@ class Qwen3Manager:
         logger.debug(f"✓ Voice prompt cached for '{voice_id}'")
         return prompt
 
-    def unload_model(self, model_type: Optional[ModelType] = None) -> None:
+    def unload_model(self, model_type: ModelType | None = None) -> None:
         """Unload model(s) to free GPU memory.
 
         Args:
@@ -582,7 +583,7 @@ class Qwen3Manager:
         self,
         voice_id: str,
         audio_path: Path,
-        ref_text: Optional[str] = None,
+        ref_text: str | None = None,
     ) -> VoiceEmbedding:
         """Store voice audio reference for cloning.
 
@@ -740,7 +741,7 @@ class Qwen3Manager:
         voice_id: str,
         speed: float,
         language: str,
-    ) -> Tuple[np.ndarray, int]:
+    ) -> tuple[np.ndarray, int]:
         """Synthesize one text chunk using a pre-computed voice prompt.
 
         Uses torch.inference_mode() for 5-10% faster inference than no_grad(),
@@ -779,10 +780,10 @@ class Qwen3Manager:
     def synthesize(
         self,
         text: str,
-        voice_id: Optional[str] = None,
+        voice_id: str | None = None,
         speed: float = 1.0,
         language: str = "english",
-    ) -> Tuple[np.ndarray, int]:
+    ) -> tuple[np.ndarray, int]:
         """Synthesize speech using cloned voice.
 
         Long texts are automatically split into sentences and synthesized in
@@ -818,7 +819,7 @@ class Qwen3Manager:
 
         audio_parts: list = []
         sample_rate = 24000
-        silence: Optional[np.ndarray] = None
+        silence: np.ndarray | None = None
 
         for i, chunk in enumerate(chunks):
             chunk_start = time.time()
@@ -849,10 +850,10 @@ class Qwen3Manager:
     def synthesize_stream(
         self,
         text: str,
-        voice_id: Optional[str] = None,
+        voice_id: str | None = None,
         speed: float = 1.0,
         language: str = "english",
-    ) -> Generator[Tuple[np.ndarray, int], None, None]:
+    ) -> Generator[tuple[np.ndarray, int], None, None]:
         """Yield (audio_array, sample_rate) for each sentence chunk.
 
         Allows the caller to stream audio to the client sentence-by-sentence
@@ -887,7 +888,7 @@ class Qwen3Manager:
                 logger.error(f"Chunk {i+1} failed: {e}")
                 raise
 
-    def list_cloned_voices(self) -> Dict[str, VoiceEmbedding]:
+    def list_cloned_voices(self) -> dict[str, VoiceEmbedding]:
         """List all cloned voices in cache.
 
         Returns:
@@ -957,7 +958,7 @@ class Qwen3Manager:
             return True
         return False
 
-    def get_stats(self) -> Dict:
+    def get_stats(self) -> dict:
         """Get synthesis statistics.
 
         Returns:
@@ -1017,7 +1018,7 @@ class Qwen3Manager:
         # Not found
         raise ValueError(f"Unsupported language: '{language}'. " f"Supported: {', '.join(sorted(SUPPORTED_LANGUAGES))}")
 
-    def get_supported_languages(self) -> List[str]:
+    def get_supported_languages(self) -> list[str]:
         """Get list of supported languages for voice generation.
 
         Returns:
@@ -1035,7 +1036,7 @@ class Qwen3Manager:
         voice_description: str,
         language: str = "english",
         speed: float = 1.0,
-    ) -> Tuple[np.ndarray, int]:
+    ) -> tuple[np.ndarray, int]:
         """Generate speech with a designed voice using VoiceDesign model.
 
         This method creates a voice on-the-fly from a text description,
@@ -1092,7 +1093,7 @@ class Qwen3Manager:
 
         audio_parts: list = []
         sample_rate = 24000
-        silence: Optional[np.ndarray] = None
+        silence: np.ndarray | None = None
 
         for i, chunk in enumerate(chunks):
             chunk_start = time.time()
@@ -1147,7 +1148,7 @@ class Qwen3Manager:
         voice_description: str,
         language: str = "english",
         speed: float = 1.0,
-    ) -> Generator[Tuple[np.ndarray, int], None, None]:
+    ) -> Generator[tuple[np.ndarray, int], None, None]:
         """Stream speech generation with designed voice chunk by chunk.
 
         Similar to generate_voice() but yields audio chunks as they're generated,
@@ -1211,7 +1212,7 @@ class Qwen3Manager:
         self,
         voice_id: str,
         voice_description: str,
-        sample_text: Optional[str] = None,
+        sample_text: str | None = None,
         language: str = "english",
     ) -> VoiceEmbedding:
         """Design a voice and save it as a cloneable voice for consistent reuse.

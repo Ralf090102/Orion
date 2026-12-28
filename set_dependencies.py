@@ -15,18 +15,18 @@ the selected profile using pip. Can also pre-download AI models.
 """
 
 from __future__ import annotations
+
 import argparse
+import os
 import tomllib
 from pathlib import Path
-from typing import Dict, List
-import os
 
 ROOT = Path(__file__).resolve().parent
 PYPROJECT = ROOT / "pyproject.toml"
 REQS_OUT = ROOT / "requirements.txt"
 
 
-def load_pyproject(path: Path) -> Dict:
+def load_pyproject(path: Path) -> dict:
     with path.open("rb") as f:
         return tomllib.load(f)
 
@@ -36,11 +36,11 @@ def normalize(entry: str) -> str:
     return entry.strip()
 
 
-def write_requirements(path: Path, packages: List[str]) -> None:
+def write_requirements(path: Path, packages: list[str]) -> None:
     path.write_text("\n".join(packages) + "\n")
 
 
-def build_profile(core: List[str], extras: Dict[str, List[str]], profile: str) -> List[str]:
+def build_profile(core: list[str], extras: dict[str, list[str]], profile: str) -> list[str]:
     profile = profile or "core"
     if profile == "core":
         return core
@@ -134,7 +134,7 @@ def download_all_models(whisper_size: str = "base") -> int:
     return 0 if success else 1
 
 
-def main(argv: List[str] | None = None) -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--generate-requirements", action="store_true")
     parser.add_argument("--profile", default="all", help="core|media|dev|nvidia-gpu|all (default: all)")
@@ -180,7 +180,8 @@ def main(argv: List[str] | None = None) -> int:
                 return 1
 
         # perform pip install using current interpreter
-        import subprocess, sys
+        import subprocess
+        import sys
 
         cmd = [sys.executable, "-m", "pip", "install"] + profile_pkgs
         print("Running:", " ".join(cmd))

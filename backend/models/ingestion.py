@@ -6,7 +6,6 @@ and file format information.
 """
 
 from datetime import datetime
-from typing import Any, Optional
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -130,19 +129,19 @@ class IngestionTask(BaseModel):
         le=100.0,
         description="Progress percentage (0-100)",
     )
-    started_at: Optional[datetime] = Field(
+    started_at: datetime | None = Field(
         default=None,
         description="Task start timestamp",
     )
-    completed_at: Optional[datetime] = Field(
+    completed_at: datetime | None = Field(
         default=None,
         description="Task completion timestamp",
     )
-    stats: Optional[IngestionStats] = Field(
+    stats: IngestionStats | None = Field(
         default=None,
         description="Statistics (available when completed)",
     )
-    error: Optional[str] = Field(
+    error: str | None = Field(
         default=None,
         description="Error message (if failed)",
     )
@@ -238,7 +237,7 @@ class KnowledgeBaseStats(BaseModel):
         default_factory=dict,
         description="Distribution of file types (extension: count)",
     )
-    last_updated: Optional[datetime] = Field(
+    last_updated: datetime | None = Field(
         default=None,
         description="Last update timestamp",
     )
@@ -268,11 +267,11 @@ class StatusResponse(BaseModel):
     version: str = Field(..., description="Orion version")
     knowledge_base: KnowledgeBaseStats = Field(..., description="KB statistics")
     gpu_available: bool = Field(default=False, description="GPU availability")
-    gpu_name: Optional[str] = Field(default=None, description="GPU device name")
+    gpu_name: str | None = Field(default=None, description="GPU device name")
     ollama_available: bool = Field(default=False, description="Ollama service status")
     embedding_model: str = Field(default="", description="Current embedding model")
     llm_model: str = Field(default="", description="Current LLM model")
-    tts_engine: Optional[str] = Field(default=None, description="Active TTS engine (piper/qwen3)")
+    tts_engine: str | None = Field(default=None, description="Active TTS engine (piper/qwen3)")
     qwen3_available: bool = Field(default=False, description="Qwen3-TTS voice cloning availability")
 
     class Config:
@@ -308,7 +307,7 @@ class FileFormat(BaseModel):
         ...,
         description="Category (Documents, Code, Data, Web, Config)",
     )
-    description: Optional[str] = Field(
+    description: str | None = Field(
         default=None,
         description="Optional description of the format",
     )
@@ -412,7 +411,7 @@ class WatchdogStartRequest(BaseModel):
 class WatchdogStopRequest(BaseModel):
     """Request model for stopping file watcher."""
 
-    path: Optional[str] = Field(
+    path: str | None = Field(
         default=None,
         description="Specific path to stop watching (use 'all' or omit to stop all)",
     )
@@ -462,7 +461,7 @@ class WatchdogResponse(BaseModel):
 
     status: str = Field(..., description="Operation status")
     message: str = Field(..., description="Status message")
-    watcher_status: Optional[WatchdogStatusResponse] = Field(
+    watcher_status: WatchdogStatusResponse | None = Field(
         default=None,
         description="Current watcher status (if applicable)",
     )

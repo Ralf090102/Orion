@@ -16,7 +16,7 @@ relevance ranking after initial retrieval.
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any
 
 from src.utilities.utils import ensure_config, log_debug, log_error, log_info, log_warning, timer
 
@@ -34,9 +34,9 @@ class Document:
     def __init__(
         self,
         content: str,
-        metadata: Optional[dict[str, Any]] = None,
+        metadata: dict[str, Any] | None = None,
         score: float = 0.0,
-        doc_id: Optional[str] = None,
+        doc_id: str | None = None,
     ):
         self.content = content
         self.metadata = metadata or {}
@@ -53,7 +53,7 @@ class RerankerManager:
     Supports any sentence-transformers compatible cross-encoder.
     """
 
-    def __init__(self, config: Optional["OrionConfig"] = None):
+    def __init__(self, config: OrionConfig | None = None):
         """
         Initialize the reranker manager.
 
@@ -64,7 +64,7 @@ class RerankerManager:
 
         self.config = ensure_config(config)
         self.reranker_config = self.config.rag.reranker
-        self.model: Optional[CrossEncoder] = None
+        self.model: CrossEncoder | None = None
         self._device = "cuda" if (self.config.gpu.enabled and torch.cuda.is_available()) else "cpu"
 
         log_info(f"Initializing reranker with model: {self.reranker_config.model}", config=self.config)
@@ -88,7 +88,7 @@ class RerankerManager:
         self,
         query: str,
         documents: list[Document],
-        top_k: Optional[int] = None,
+        top_k: int | None = None,
     ) -> list[Document]:
         """
         Rerank documents based on relevance to query using cross-encoder.
@@ -182,7 +182,7 @@ class RerankerManager:
         self,
         query: str,
         search_results: list[dict[str, Any]],
-        top_k: Optional[int] = None,
+        top_k: int | None = None,
     ) -> list[dict[str, Any]]:
         """
         Rerank search results from the retrieval pipeline.
@@ -247,7 +247,7 @@ class RerankerManager:
         return info
 
 
-def create_reranker(config: Optional["OrionConfig"] = None) -> RerankerManager:
+def create_reranker(config: OrionConfig | None = None) -> RerankerManager:
     """
     Factory function to create a reranker manager.
 
@@ -263,8 +263,8 @@ def create_reranker(config: Optional["OrionConfig"] = None) -> RerankerManager:
 def rerank_documents(
     query: str,
     documents: list[Document],
-    config: Optional["OrionConfig"] = None,
-    top_k: Optional[int] = None,
+    config: OrionConfig | None = None,
+    top_k: int | None = None,
 ) -> list[Document]:
     """
     Convenience function to rerank documents.
@@ -285,8 +285,8 @@ def rerank_documents(
 def rerank_search_results(
     query: str,
     search_results: list[dict[str, Any]],
-    config: Optional["OrionConfig"] = None,
-    top_k: Optional[int] = None,
+    config: OrionConfig | None = None,
+    top_k: int | None = None,
 ) -> list[dict[str, Any]]:
     """
     Convenience function to rerank search results.

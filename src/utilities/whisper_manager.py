@@ -11,7 +11,6 @@ Manages the lifecycle of the Whisper transcription model:
 
 import logging
 import threading
-from pathlib import Path
 from typing import Optional
 
 from src.utilities.config import get_config
@@ -83,7 +82,7 @@ class WhisperManager:
     def transcribe(
         self,
         audio_path: str,
-        language: Optional[str] = None,
+        language: str | None = None,
     ) -> dict:
         """
         Transcribe audio file to text.
@@ -154,7 +153,7 @@ class WhisperManager:
 
 
 # ========== GLOBAL INSTANCE ==========
-_whisper_manager: Optional[WhisperManager] = None
+_whisper_manager: WhisperManager | None = None
 
 
 def get_whisper_manager() -> WhisperManager:

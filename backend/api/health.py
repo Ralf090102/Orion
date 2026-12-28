@@ -5,7 +5,6 @@ Endpoints for system health checks, configuration, and status monitoring.
 """
 
 import logging
-from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, status
 
@@ -13,7 +12,6 @@ from backend.dependencies import (
     get_config_dependency,
     get_database_stats,
     get_retriever_dependency,
-    get_session_manager_dependency,
 )
 from backend.metrics import metrics_collector
 from backend.models.ingestion import (

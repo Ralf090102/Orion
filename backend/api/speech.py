@@ -12,12 +12,12 @@ import base64
 import io
 import logging
 import tempfile
-from dataclasses import is_dataclass, asdict
+from dataclasses import asdict, is_dataclass
 from pathlib import Path
-from typing import Optional, TYPE_CHECKING
+from typing import TYPE_CHECKING
 
 import soundfile as sf
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import Response, StreamingResponse
 
 from backend.dependencies import (
@@ -48,11 +48,7 @@ from backend.models.speech import (
     TTSConfigUpdate,
     TTSPreviewRequest,
     TTSRequest,
-    TTSResponse,
-    TTSTaskResponse,
-    TTSTaskStatus,
     TTSVoiceUpdate,
-    VoiceCloneRequest,
     VoiceCloneResponse,
     VoiceGenerateRequest,
     VoiceGenerateResponse,
@@ -78,7 +74,7 @@ router = APIRouter(prefix="/api/speech", tags=["Speech"])
 )
 async def transcribe_audio(
     audio: UploadFile = File(..., description="Audio file (WebM, WAV, MP3, M4A, etc.)"),
-    language: Optional[str] = Form(None, description="Language code (e.g., 'en'). None = auto-detect"),
+    language: str | None = Form(None, description="Language code (e.g., 'en'). None = auto-detect"),
     config: OrionConfig = Depends(get_config_dependency),
 ) -> TranscriptionResponse:
     """
@@ -615,8 +611,8 @@ async def synthesize_speech_stream(
     config: OrionConfig = Depends(get_config_dependency),
 ) -> StreamingResponse:
     """Stream TTS audio sentence-by-sentence for low-latency playback."""
-    import json as _json
     import base64 as _b64
+    import json as _json
 
     if len(request.text) > 50_000:
         raise HTTPException(status_code=400, detail="Text too long (max 50,000 characters)")
@@ -763,7 +759,7 @@ async def synthesize_speech(
     description="Get list of all available Piper TTS voices (Piper engine only)",
 )
 async def list_voices(
-    language: Optional[str] = None,
+    language: str | None = None,
     config: OrionConfig = Depends(get_config_dependency),
 ) -> VoiceListResponse:
     """
@@ -1078,7 +1074,7 @@ async def preview_voice(
 )
 async def clone_voice(
     voice_name: str = Form(..., description="Unique name for this voice"),
-    ref_text: Optional[str] = Form(None, description="Reference text transcript (improves quality)"),
+    ref_text: str | None = Form(None, description="Reference text transcript (improves quality)"),
     audio: UploadFile = File(..., description="Reference audio file (3-15 seconds, WAV/MP3)"),
     tts_manager: "UnifiedTTSManager" = Depends(require_qwen3),
 ) -> VoiceCloneResponse:
@@ -1308,6 +1304,7 @@ async def synthesize_qwen3(
 
         # Convert to WAV bytes
         import io
+
         import soundfile as sf
 
         buffer = io.BytesIO()
@@ -1318,7 +1315,7 @@ async def synthesize_qwen3(
             content=audio_bytes,
             media_type="audio/wav",
             headers={
-                "Content-Disposition": f"attachment; filename=qwen3_speech.wav",
+                "Content-Disposition": "attachment; filename=qwen3_speech.wav",
                 "Content-Length": str(len(audio_bytes)),
             },
         )

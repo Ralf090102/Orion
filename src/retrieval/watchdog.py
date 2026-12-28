@@ -7,11 +7,11 @@ incremental ingestion/deletion operations.
 
 import hashlib
 import logging
-import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Lock, Timer
-from typing import TYPE_CHECKING, Callable, Optional
+from typing import TYPE_CHECKING, Optional
 
 from watchdog.events import FileSystemEvent, FileSystemEventHandler
 from watchdog.observers import Observer
@@ -35,12 +35,12 @@ class DebouncedEventHandler(FileSystemEventHandler):
 
     def __init__(
         self,
-        on_created: Optional[Callable[[str], None]] = None,
-        on_modified: Optional[Callable[[str], None]] = None,
-        on_deleted: Optional[Callable[[str], None]] = None,
-        on_moved: Optional[Callable[[str, str], None]] = None,
+        on_created: Callable[[str], None] | None = None,
+        on_modified: Callable[[str], None] | None = None,
+        on_deleted: Callable[[str], None] | None = None,
+        on_moved: Callable[[str, str], None] | None = None,
         debounce_seconds: float = 1.0,
-        ignore_patterns: Optional[list[str]] = None,
+        ignore_patterns: list[str] | None = None,
     ):
         """
         Initialize the debounced event handler.
@@ -82,7 +82,7 @@ class DebouncedEventHandler(FileSystemEventHandler):
 
         return False
 
-    def _debounced_callback(self, event_type: str, file_path: str, dest_path: Optional[str] = None) -> None:
+    def _debounced_callback(self, event_type: str, file_path: str, dest_path: str | None = None) -> None:
         """
         Execute debounced callback after delay.
 
@@ -164,11 +164,11 @@ class FileWatcher:
 
     def __init__(
         self,
-        vector_store: Optional[ChromaVectorStore] = None,
-        on_file_added: Optional[Callable[[str], None]] = None,
-        on_file_modified: Optional[Callable[[str], None]] = None,
-        on_file_deleted: Optional[Callable[[str], None]] = None,
-        on_file_moved: Optional[Callable[[str, str], None]] = None,
+        vector_store: ChromaVectorStore | None = None,
+        on_file_added: Callable[[str], None] | None = None,
+        on_file_modified: Callable[[str], None] | None = None,
+        on_file_deleted: Callable[[str], None] | None = None,
+        on_file_moved: Callable[[str, str], None] | None = None,
         config: Optional["OrionConfig"] = None,
     ):
         """
@@ -193,9 +193,9 @@ class FileWatcher:
         self._on_file_moved = on_file_moved
 
         # Watchdog components
-        self.observer: Optional["Observer"] = None
-        self.event_handler: Optional["DebouncedEventHandler"] = None
-        self.executor: Optional["ThreadPoolExecutor"] = None
+        self.observer: Observer | None = None
+        self.event_handler: DebouncedEventHandler | None = None
+        self.executor: ThreadPoolExecutor | None = None
 
         # State tracking
         self._is_watching = False
@@ -398,7 +398,7 @@ class FileWatcher:
             except Exception as e:
                 log_error(f"Error handling moved file {old_path} -> {new_path}: {e}", config=self.config)
 
-    def start(self, paths: Optional[list[str]] = None) -> bool:
+    def start(self, paths: list[str] | None = None) -> bool:
         """
         Start watching directories for file changes.
 
@@ -551,11 +551,11 @@ class FileWatcher:
 
 
 def create_file_watcher(
-    vector_store: Optional[ChromaVectorStore] = None,
-    on_file_added: Optional[Callable[[str], None]] = None,
-    on_file_modified: Optional[Callable[[str], None]] = None,
-    on_file_deleted: Optional[Callable[[str], None]] = None,
-    on_file_moved: Optional[Callable[[str, str], None]] = None,
+    vector_store: ChromaVectorStore | None = None,
+    on_file_added: Callable[[str], None] | None = None,
+    on_file_modified: Callable[[str], None] | None = None,
+    on_file_deleted: Callable[[str], None] | None = None,
+    on_file_moved: Callable[[str, str], None] | None = None,
     config: Optional["OrionConfig"] = None,
 ) -> FileWatcher:
     """

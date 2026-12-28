@@ -279,7 +279,7 @@ class OllamaClient:
     Provides a consistent interface for generating responses using Ollama models.
     """
 
-    def __init__(self, base_url: Optional[str] = None, timeout: Optional[int] = None):
+    def __init__(self, base_url: str | None = None, timeout: int | None = None):
         """
         Initialize the Ollama client.
 
@@ -296,9 +296,9 @@ class OllamaClient:
         model: str,
         temperature: float = 0.7,
         top_p: float = 0.9,
-        max_tokens: Optional[int] = None,
+        max_tokens: int | None = None,
         stream: bool = False,
-        on_token: Optional[callable] = None,
+        on_token: callable | None = None,
     ) -> dict:
         """
         Generate a response using the Ollama API.

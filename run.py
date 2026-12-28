@@ -6,22 +6,18 @@ Main command-line interface for ingesting documents and querying your
 personal knowledge base.
 """
 
-import sys
+import json
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Optional
 
 import typer
-import json
 from rich.console import Console
 from rich.panel import Panel
-from rich.progress import Progress, SpinnerColumn, TextColumn
 from rich.table import Table
 from rich.tree import Tree
 
 from src.core.ingest import (
-    DocumentIngestor,
     clear_knowledge_base,
     get_supported_formats,
     ingest_documents,
@@ -32,7 +28,7 @@ from src.generation.session_manager import get_session_manager
 from src.retrieval.retriever import OrionRetriever
 from src.retrieval.vector_store import create_vector_store
 from src.utilities.config import get_config
-from src.utilities.utils import log_error, log_info, log_warning, log_success
+from src.utilities.utils import log_error, log_info, log_success
 
 app = typer.Typer(
     name="orion",
@@ -115,7 +111,7 @@ def print_config_summary():
 # ========== SOURCES COMMAND ==========
 @app.command()
 def sources(
-    source_file: Optional[str] = typer.Option(None, "--file", "-f", help="Show chunks from specific source file"),
+    source_file: str | None = typer.Option(None, "--file", "-f", help="Show chunks from specific source file"),
     json_output: bool = typer.Option(False, "--json", help="Output results as JSON"),
     config_env: bool = typer.Option(False, "--env", help="Load configuration from environment variables"),
 ):
@@ -627,8 +623,9 @@ def config(
 
     if show_all:
         # Show full config as JSON
-        from rich.syntax import Syntax
         import json
+
+        from rich.syntax import Syntax
 
         config = get_config()
         config_dict = config.model_dump()
@@ -706,8 +703,8 @@ def sessions(
     # Show most recent session info
     if sessions_list:
         most_recent = sessions_list[0]
-        console.print(f"\n💡 [dim]To resume most recent session:[/dim]")
-        console.print(f"   [cyan]python run.py chat --persist[/cyan]  (auto-resumes)")
+        console.print("\n💡 [dim]To resume most recent session:[/dim]")
+        console.print("   [cyan]python run.py chat --persist[/cyan]  (auto-resumes)")
         console.print(f"   [cyan]python run.py chat --session {most_recent['session_id']}[/cyan]")
 
 
@@ -780,7 +777,7 @@ def delete_session(
     if success:
         console.print(f"\n✅ Deleted session: [cyan]{session_id}[/cyan]", style="bold green")
     else:
-        console.print(f"\n❌ Failed to delete session", style="bold red")
+        console.print("\n❌ Failed to delete session", style="bold red")
         raise typer.Exit(1)
 
 

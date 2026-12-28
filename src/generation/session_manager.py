@@ -12,7 +12,7 @@ import uuid
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any
 
 from src.generation.prompt_builder import ConversationMessage
 
@@ -58,7 +58,7 @@ class SessionManager:
     def __init__(
         self,
         persist_to_disk: bool = False,
-        storage_dir: Optional[Path] = None,
+        storage_dir: Path | None = None,
         session_expiry_days: int = 7,
         auto_cleanup: bool = True,
     ):
@@ -75,7 +75,7 @@ class SessionManager:
         self.storage_dir = storage_dir or Path("./data/chat-data")
         self.session_expiry_days = session_expiry_days
         self.sessions: dict[str, ChatSession] = {}
-        self.db_path: Optional[Path] = None
+        self.db_path: Path | None = None
 
         if self.persist_to_disk:
             self.storage_dir.mkdir(parents=True, exist_ok=True)
@@ -204,10 +204,10 @@ class SessionManager:
 
     def create_session(
         self,
-        session_id: Optional[str] = None,
-        user: Optional[str] = None,
-        topic: Optional[str] = None,
-        metadata: Optional[dict[str, Any]] = None,
+        session_id: str | None = None,
+        user: str | None = None,
+        topic: str | None = None,
+        metadata: dict[str, Any] | None = None,
     ) -> str:
         """
         Create a new chat session.
@@ -249,7 +249,7 @@ class SessionManager:
         logger.info(f"Created session: {session_id} (user={user}, topic={topic})")
         return session_id
 
-    def get_session(self, session_id: str, reload_from_db: bool = False) -> Optional[ChatSession]:
+    def get_session(self, session_id: str, reload_from_db: bool = False) -> ChatSession | None:
         """
         Retrieve a session by ID.
 
@@ -294,7 +294,7 @@ class SessionManager:
             del self.sessions[session_id]
             logger.debug(f"Invalidated cache for session: {session_id}")
 
-    def reload_session(self, session_id: str) -> Optional[ChatSession]:
+    def reload_session(self, session_id: str) -> ChatSession | None:
         """
         Force reload a session from database, bypassing cache.
 
@@ -434,14 +434,14 @@ class SessionManager:
         role: str,
         content: str,
         tokens: int = 0,
-        model: Optional[str] = None,
+        model: str | None = None,
         rag_triggered: bool = False,
-        processing_time_ms: Optional[int] = None,
-        metadata: Optional[dict[str, Any]] = None,
-        parent_id: Optional[str] = None,
-        sources: Optional[list[dict[str, Any]]] = None,
-        message_id: Optional[str] = None,
-    ) -> Optional[str]:
+        processing_time_ms: int | None = None,
+        metadata: dict[str, Any] | None = None,
+        parent_id: str | None = None,
+        sources: list[dict[str, Any]] | None = None,
+        message_id: str | None = None,
+    ) -> str | None:
         """
         Add a message to session history with optional metadata.
 
@@ -591,7 +591,7 @@ class SessionManager:
         logger.info(f"Cleared messages in session: {session_id}")
         return True
 
-    def get_most_recent_session(self) -> Optional[ChatSession]:
+    def get_most_recent_session(self) -> ChatSession | None:
         """
         Get the most recently updated session.
 
@@ -925,7 +925,7 @@ class SessionManager:
         except Exception as e:
             logger.error(f"Failed to delete session {session_id}: {e}")
 
-    def _load_session_from_db(self, session_id: str) -> Optional[ChatSession]:
+    def _load_session_from_db(self, session_id: str) -> ChatSession | None:
         """Load a single session from SQLite database with new schema."""
         if not self.persist_to_disk or not self.db_path.exists():
             return None
@@ -1162,11 +1162,11 @@ class SessionManager:
 
 
 # Global session manager instance (singleton pattern)
-_session_manager: Optional[SessionManager] = None
+_session_manager: SessionManager | None = None
 
 
 def get_session_manager(
-    persist_to_disk: bool = False, storage_dir: Optional[Path] = None, session_expiry_days: int = 7, auto_cleanup: bool = True
+    persist_to_disk: bool = False, storage_dir: Path | None = None, session_expiry_days: int = 7, auto_cleanup: bool = True
 ) -> SessionManager:
     """
     Get or create the global session manager instance.

@@ -11,7 +11,7 @@ import logging
 import time
 from typing import Any
 
-from fastapi import WebSocket, WebSocketDisconnect, status
+from fastapi import WebSocket, WebSocketDisconnect
 
 from backend.models.chat import WebSocketMessage
 from backend.streaming_queue import ThreadSafeEventQueue
@@ -79,7 +79,7 @@ class ChatWebSocketHandler:
                     # Send token to client
                     await self.send_message(message_type="token", content=token)
 
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     # No token available, loop again to check connection status
                     continue
                 except Exception as e:
@@ -122,7 +122,7 @@ class ChatWebSocketHandler:
         if self._queue_task and not self._queue_task.done():
             try:
                 await asyncio.wait_for(self._queue_task, timeout=5.0)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 logger.warning("Token queue processor did not finish in time")
                 if not self._queue_task.done():
                     self._queue_task.cancel()

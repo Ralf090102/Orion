@@ -4,8 +4,6 @@ Pydantic models for speech-related API endpoints.
 Request/response models for Speech-to-Text (STT) and Text-to-Speech (TTS).
 """
 
-from typing import Optional
-
 from pydantic import BaseModel, Field
 
 
@@ -13,22 +11,22 @@ from pydantic import BaseModel, Field
 class WhisperConfigUpdate(BaseModel):
     """Request model for updating Whisper STT configuration."""
 
-    model_size: Optional[str] = Field(
+    model_size: str | None = Field(
         default=None,
         description="Whisper model size: tiny, base, small, medium, large, large-v2, large-v3",
         pattern="^(tiny|base|small|medium|large|large-v2|large-v3)$",
     )
-    device: Optional[str] = Field(
+    device: str | None = Field(
         default=None,
         description="Compute device: auto, cpu, cuda",
         pattern="^(auto|cpu|cuda)$",
     )
-    compute_type: Optional[str] = Field(
+    compute_type: str | None = Field(
         default=None,
         description="Compute precision: int8, float16, float32",
         pattern="^(int8|float16|float32)$",
     )
-    language: Optional[str] = Field(
+    language: str | None = Field(
         default=None,
         description="Language code (e.g., 'en', 'es', 'fr'). None = auto-detect",
         max_length=10,
@@ -77,7 +75,7 @@ class WhisperConfigResponse(BaseModel):
 class TranscriptionRequest(BaseModel):
     """Request model for audio transcription (form data companion)."""
 
-    language: Optional[str] = Field(
+    language: str | None = Field(
         default=None,
         description="Language code (e.g., 'en'). None = auto-detect",
         max_length=10,
@@ -127,12 +125,12 @@ class TTSRequest(BaseModel):
         min_length=1,
         max_length=5000,
     )
-    language: Optional[str] = Field(
+    language: str | None = Field(
         default="en",
         description="Language code for speech synthesis",
         max_length=10,
     )
-    voice: Optional[str] = Field(
+    voice: str | None = Field(
         default="default",
         description="Voice identifier (implementation-specific)",
     )
@@ -201,7 +199,7 @@ class SpeechHealthResponse(BaseModel):
         default_factory=dict,
         description="Current Whisper configuration",
     )
-    tts_engine: Optional[str] = Field(
+    tts_engine: str | None = Field(
         default=None,
         description="TTS engine identifier",
     )
@@ -308,18 +306,18 @@ class TTSVoiceUpdate(BaseModel):
 class TTSConfigUpdate(BaseModel):
     """Request model for updating TTS configuration (excluding voice)."""
 
-    audio_format: Optional[str] = Field(
+    audio_format: str | None = Field(
         default=None,
         description="Audio format: wav, mp3",
         pattern="^(wav|mp3)$",
     )
-    default_speed: Optional[float] = Field(
+    default_speed: float | None = Field(
         default=None,
         ge=0.5,
         le=2.0,
         description="Speech speed (0.5-2.0)",
     )
-    use_gpu: Optional[bool] = Field(
+    use_gpu: bool | None = Field(
         default=None,
         description="Enable GPU acceleration",
     )
@@ -362,7 +360,7 @@ class TTSPreviewRequest(BaseModel):
     """Request model for voice preview."""
 
     voice_id: str = Field(..., description="Voice ID to preview")
-    text: Optional[str] = Field(
+    text: str | None = Field(
         default="Hello, this is a voice preview.",
         description="Sample text to synthesize",
         max_length=200,
@@ -387,7 +385,7 @@ class VoiceCloneRequest(BaseModel):
         min_length=1,
         max_length=50,
     )
-    ref_text: Optional[str] = Field(
+    ref_text: str | None = Field(
         default=None,
         description="Reference text transcript (required for ICL mode, improves quality)",
         max_length=500,
@@ -527,9 +525,9 @@ class TTSTaskStatus(BaseModel):
     task_id: str = Field(..., description="Task ID")
     status: str = Field(..., description="Task status: pending, running, completed, failed, cancelled")
     progress: float = Field(..., description="Progress percentage (0-100)")
-    message: Optional[str] = Field(default=None, description="Status message")
-    audio_url: Optional[str] = Field(default=None, description="Audio URL when completed")
-    error: Optional[str] = Field(default=None, description="Error message if failed")
+    message: str | None = Field(default=None, description="Status message")
+    audio_url: str | None = Field(default=None, description="Audio URL when completed")
+    error: str | None = Field(default=None, description="Error message if failed")
 
     class Config:
         json_schema_extra = {
@@ -584,14 +582,14 @@ class EngineSelectResponse(BaseModel):
 class ActiveVoiceRequest(BaseModel):
     """Request model for setting the active Qwen3 voice."""
 
-    voice_id: Optional[str] = Field(None, description="Voice ID to set as active, or null to clear")
+    voice_id: str | None = Field(None, description="Voice ID to set as active, or null to clear")
 
 
 class ActiveVoiceResponse(BaseModel):
     """Response model for active voice operations."""
 
     status: str = Field(..., description="Operation status")
-    active_voice: Optional[str] = Field(None, description="Currently active Qwen3 voice ID")
+    active_voice: str | None = Field(None, description="Currently active Qwen3 voice ID")
     engine: str = Field(..., description="Currently active TTS engine")
     message: str = Field(..., description="Status message")
 
@@ -610,17 +608,17 @@ class ActiveVoiceResponse(BaseModel):
 class Qwen3ConfigUpdate(BaseModel):
     """Request model for updating Qwen3-TTS configuration."""
 
-    chunk_size: Optional[int] = Field(
+    chunk_size: int | None = Field(
         default=None,
         ge=50,
         le=500,
         description="Characters per chunk for streaming synthesis (50-500)",
     )
-    auto_unload: Optional[bool] = Field(
+    auto_unload: bool | None = Field(
         default=None,
         description="Automatically unload model after idle timeout",
     )
-    unload_timeout_seconds: Optional[int] = Field(
+    unload_timeout_seconds: int | None = Field(
         default=None,
         ge=60,
         le=3600,
@@ -734,7 +732,7 @@ class DesignAndSaveRequest(BaseModel):
         min_length=10,
         max_length=500,
     )
-    sample_text: Optional[str] = Field(
+    sample_text: str | None = Field(
         default=None,
         description="Text used to generate reference audio sample (defaults to generic phrase)",
         max_length=500,

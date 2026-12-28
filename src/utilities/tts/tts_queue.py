@@ -18,12 +18,13 @@ Why needed for Qwen3:
 """
 
 import asyncio
-import uuid
-import time
 import logging
-from typing import Dict, Optional, Callable, Any
+import time
+import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import Enum
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -69,15 +70,15 @@ class TTSTask:
     # Task state
     status: TaskStatus = TaskStatus.QUEUED
     progress: float = 0.0  # 0.0 to 1.0
-    audio_bytes: Optional[bytes] = None
-    error: Optional[str] = None
+    audio_bytes: bytes | None = None
+    error: str | None = None
 
     # Timestamps
     created_at: float = field(default_factory=time.time)
-    started_at: Optional[float] = None
-    completed_at: Optional[float] = None
+    started_at: float | None = None
+    completed_at: float | None = None
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         """Convert task to dictionary for API responses."""
         return {
             "task_id": self.task_id,
@@ -119,7 +120,7 @@ class TTSQueue:
     def __init__(
         self,
         max_concurrent: int = 1,
-        synthesize_callback: Optional[Callable] = None,
+        synthesize_callback: Callable | None = None,
     ):
         """Initialize TTSQueue.
 
@@ -133,7 +134,7 @@ class TTSQueue:
 
         # Queue and task storage
         self.queue: asyncio.Queue = asyncio.Queue()
-        self.tasks: Dict[str, TTSTask] = {}
+        self.tasks: dict[str, TTSTask] = {}
         self.active_tasks: set = set()
 
         # Worker control
@@ -230,7 +231,7 @@ class TTSQueue:
         logger.info(f"Enqueued task {task_id[:8]}: {len(text)} chars, engine={engine}")
         return task_id
 
-    async def get_status(self, task_id: str) -> Optional[TTSTask]:
+    async def get_status(self, task_id: str) -> TTSTask | None:
         """Get task status.
 
         Args:
@@ -324,7 +325,7 @@ class TTSQueue:
                     self.active_tasks.discard(task_id)
                     self.queue.task_done()
 
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 # No tasks available, continue loop
                 continue
             except asyncio.CancelledError:
@@ -351,7 +352,7 @@ class TTSQueue:
         """
         return len(self.active_tasks)
 
-    def get_stats(self) -> Dict[str, Any]:
+    def get_stats(self) -> dict[str, Any]:
         """Get queue statistics.
 
         Returns:

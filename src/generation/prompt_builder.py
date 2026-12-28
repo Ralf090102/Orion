@@ -7,8 +7,7 @@ Manages token budgets, context formatting, and intelligent RAG triggering.
 
 import re
 from dataclasses import dataclass, field
-from pathlib import Path
-from typing import TYPE_CHECKING, List, Optional
+from typing import TYPE_CHECKING, Optional
 
 from src.generation.context_preparer import PreparedContext
 from src.utilities.utils import ensure_config, log_debug, log_info, log_warning
@@ -60,11 +59,11 @@ class PromptComponents:
     system_prompt: str
     context: str = ""
     query: str = ""
-    history: List[ConversationMessage] = field(default_factory=list)
-    citations: List[dict] = field(default_factory=list)
+    history: list[ConversationMessage] = field(default_factory=list)
+    citations: list[dict] = field(default_factory=list)
     total_tokens: int = 0
 
-    def to_messages(self) -> List[dict]:
+    def to_messages(self) -> list[dict]:
         """
         Convert to Ollama chat messages format.
 
@@ -110,7 +109,7 @@ class PromptBuilder:
         self.llm_config = self.config.rag.llm
 
         # Conversation history (chat mode only)
-        self.conversation_history: List[ConversationMessage] = []
+        self.conversation_history: list[ConversationMessage] = []
 
         # RAG trigger keywords for manual mode
         self.manual_trigger_keywords = ["search:", "find:", "lookup:", "rag:"]
@@ -118,7 +117,7 @@ class PromptBuilder:
     # ========== RAG MODE ==========
 
     def build_rag_prompt(
-        self, query: str, contexts: list[PreparedContext], include_citations: Optional[bool] = None
+        self, query: str, contexts: list[PreparedContext], include_citations: bool | None = None
     ) -> PromptComponents:
         """
         Build a stateless RAG prompt with citations.
@@ -217,7 +216,7 @@ class PromptBuilder:
     def build_chat_prompt(
         self,
         query: str,
-        contexts: Optional[List[PreparedContext]] = None,
+        contexts: list[PreparedContext] | None = None,
         force_rag: bool = False,
         voice_mode: bool = False,
     ) -> PromptComponents:
@@ -491,14 +490,14 @@ class PromptBuilder:
         return total
 
     def _estimate_total_tokens_with_history(
-        self, system_prompt: str, context: str, query: str, history: List[ConversationMessage]
+        self, system_prompt: str, context: str, query: str, history: list[ConversationMessage]
     ) -> int:
         """Estimate total tokens for chat prompt with history"""
         total = self._estimate_total_tokens(system_prompt, context, query)
         total += sum(msg.tokens for msg in history)
         return total
 
-    def _trim_history_to_budget(self, system_prompt: str, context: str, query: str) -> List[ConversationMessage]:
+    def _trim_history_to_budget(self, system_prompt: str, context: str, query: str) -> list[ConversationMessage]:
         """
         Trim conversation history to fit within token budget.
 
@@ -546,7 +545,7 @@ class PromptBuilder:
 
     # ========== UTILITY METHODS ==========
 
-    def format_sources(self, citations: List[dict]) -> str:
+    def format_sources(self, citations: list[dict]) -> str:
         """
         Format citation sources for display.
 

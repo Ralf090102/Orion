@@ -5,7 +5,7 @@ Request/response models for query, ask, and RAG operations.
 """
 
 from datetime import datetime
-from typing import Any, Optional
+from typing import Any
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -26,17 +26,17 @@ class QueryRequest(BaseModel):
     )
 
     # ===== OPTIONAL SETTINGS (override config defaults) =====
-    k: Optional[int] = Field(
+    k: int | None = Field(
         default=None,
         ge=1,
         le=50,
         description="Number of results to return (uses config default if None)",
     )
-    enable_reranking: Optional[bool] = Field(
+    enable_reranking: bool | None = Field(
         default=None,
         description="Enable cross-encoder reranking (uses config default if None)",
     )
-    similarity_threshold: Optional[float] = Field(
+    similarity_threshold: float | None = Field(
         default=None,
         allow_inf_nan=False,
         description=(
@@ -44,7 +44,7 @@ class QueryRequest(BaseModel):
             "If None, only MMR has a minimum, the config default"
         ),
     )
-    verbose: Optional[bool] = Field(
+    verbose: bool | None = Field(
         default=False,
         description="Return detailed timing and metadata",
     )
@@ -171,28 +171,28 @@ class AskRequest(BaseModel):
     )
 
     # ===== OPTIONAL SETTINGS (override config defaults) =====
-    k: Optional[int] = Field(
+    k: int | None = Field(
         default=None,
         ge=1,
         le=50,
         description="Number of context chunks to retrieve (uses config default if None)",
     )
-    include_sources: Optional[bool] = Field(
+    include_sources: bool | None = Field(
         default=True,
         description="Include source citations in response",
     )
-    temperature: Optional[float] = Field(
+    temperature: float | None = Field(
         default=None,
         ge=0.0,
         le=2.0,
         description="LLM temperature (uses config default if None)",
     )
-    max_tokens: Optional[int] = Field(
+    max_tokens: int | None = Field(
         default=None,
         ge=1,
         description="Maximum tokens in response (uses config default if None)",
     )
-    verbose: Optional[bool] = Field(
+    verbose: bool | None = Field(
         default=False,
         description="Include detailed timing breakdown (matches run.py --verbose flag)",
     )
@@ -264,7 +264,7 @@ class AskResponse(BaseModel):
         default_factory=dict,
         description="Additional metadata (num_contexts_used, rag_triggered, etc.)",
     )
-    timing: Optional[TimingBreakdown] = Field(
+    timing: TimingBreakdown | None = Field(
         default=None,
         description="Detailed timing breakdown (only included when verbose=True)",
     )
@@ -305,11 +305,11 @@ class StreamChunk(BaseModel):
         description="Chunk type (token, source, metadata, done)",
         examples=["token", "source", "metadata", "done"],
     )
-    content: Optional[str] = Field(
+    content: str | None = Field(
         default=None,
         description="Content (for token chunks)",
     )
-    data: Optional[dict[str, Any]] = Field(
+    data: dict[str, Any] | None = Field(
         default=None,
         description="Data payload (for source/metadata chunks)",
     )

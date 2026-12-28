@@ -18,10 +18,10 @@ from src.utilities.utils import (
 )
 
 if TYPE_CHECKING:
+    from src.generation.trace import QueryTrace
     from src.retrieval.embeddings import EmbeddingManager
     from src.retrieval.vector_store import ChromaVectorStore
     from src.utilities.config import OrionConfig
-    from src.generation.trace import QueryTrace
 
 
 class SearchResult:

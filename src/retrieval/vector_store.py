@@ -3,12 +3,12 @@ Chroma vector database operations for Orion.
 Handles document storage, retrieval, and index management.
 """
 
-from pathlib import Path
-from typing import TYPE_CHECKING, Any, Optional
-from enum import Enum
-from datetime import datetime
 import hashlib
 import uuid
+from datetime import datetime
+from enum import Enum
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Optional
 
 # chromadb is imported lazily inside _initialize_client(), its sole use site,
 # rather than here -- this module is on backend/app.py's unconditional
@@ -110,7 +110,7 @@ class ChromaVectorStore:
     Handles document storage, retrieval, and persistence
     """
 
-    def __init__(self, config: Optional["OrionConfig"] = None, knowledge_base_paths: Optional[list[str]] = None):
+    def __init__(self, config: Optional["OrionConfig"] = None, knowledge_base_paths: list[str] | None = None):
         """
         Initialize Chroma vector store.
 
@@ -191,7 +191,7 @@ class ChromaVectorStore:
                 log_error(f"Failed to create collection: {e}", config=self.config)
                 raise
 
-    def scan_directories(self, file_types: Optional[set[FileType]] = None) -> list[Path]:
+    def scan_directories(self, file_types: set[FileType] | None = None) -> list[Path]:
         """
         Recursively scan all knowledge base directories for supported files.
 
@@ -274,7 +274,7 @@ class ChromaVectorStore:
         file_path: Path,
         chunk_index: int = 0,
         total_chunks: int = 1,
-        extra_metadata: Optional[dict[str, Any]] = None,
+        extra_metadata: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """
         Create standardized metadata for a document chunk.
@@ -737,7 +737,7 @@ class ChromaVectorStore:
 
 def create_vector_store(
     config: Optional["OrionConfig"] = None,
-    knowledge_base_paths: Optional[list[str]] = None,
+    knowledge_base_paths: list[str] | None = None,
 ) -> ChromaVectorStore:
     """
     Factory function to create a ChromaVectorStore instance.

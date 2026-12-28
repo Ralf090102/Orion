@@ -13,7 +13,7 @@ import logging
 import os
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Literal, Optional
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, status
 
@@ -36,7 +36,6 @@ from backend.models.settings import (
     RetrievalSettings,
     RetrievalSettingsUpdate,
     SettingsLoadResponse,
-    SettingsResetRequest,
     SettingsResetResponse,
     SettingsResponse,
     SettingsSaveResponse,
@@ -685,7 +684,7 @@ async def load_settings(
         logger.info(f"Loading settings from {settings_file}")
 
         # Load from file
-        with open(settings_file, "r", encoding="utf-8") as f:
+        with open(settings_file, encoding="utf-8") as f:
             settings_dict = json.load(f)
 
         # Apply loaded settings via the same mechanism PUT /api/settings

@@ -3,19 +3,20 @@ Models API endpoints for managing LLM models
 """
 
 import logging
-from fastapi import APIRouter, Depends, HTTPException, status
-import ollama
 
+import ollama
+from fastapi import APIRouter, Depends, HTTPException, status
+
+from backend.dependencies import get_config_dependency
 from backend.models.models import (
     ModelConfig,
-    UpdateModelRequest,
-    UpdateLLMConfigRequest,
     ModelsListResponse,
     OllamaModelInfo,
+    UpdateLLMConfigRequest,
+    UpdateModelRequest,
 )
-from backend.dependencies import get_config_dependency
-from src.utilities.config import OrionConfig
 from src.core.llm import check_ollama_connection
+from src.utilities.config import OrionConfig
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -200,7 +201,7 @@ async def update_llm_parameters(request: UpdateLLMConfigRequest, config: OrionCo
             if not request.system_prompt.strip():
                 raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="system_prompt cannot be empty")
             config.rag.llm.system_prompt = request.system_prompt
-            logger.info(f"Updated system_prompt")
+            logger.info("Updated system_prompt")
 
         logger.info("✅ LLM configuration parameters updated successfully")
 

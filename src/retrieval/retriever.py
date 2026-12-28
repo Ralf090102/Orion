@@ -38,7 +38,7 @@ class OrionRetriever:
     Orion retrieval pipeline: search → rerank → MMR → format results.
     """
 
-    def __init__(self, config: Optional[OrionConfig] = None):
+    def __init__(self, config: OrionConfig | None = None):
         """
         Initialize the Orion retriever.
 

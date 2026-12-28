@@ -1,10 +1,11 @@
 import math
 import os
-from src.utilities.utils import log_error
 from dataclasses import asdict, dataclass, field
 from enum import Enum
-from typing import Any, Optional
 from pathlib import Path
+from typing import Any
+
+from src.utilities.utils import log_error
 
 # Disable HuggingFace symlink warnings on Windows
 os.environ["HF_HUB_DISABLE_SYMLINKS_WARNING"] = "1"
@@ -459,7 +460,7 @@ class WhisperConfig(BaseConfig):
     model_size: str = "base"  # tiny, base, small, medium, large
     device: str = "auto"  # auto, cpu, cuda
     compute_type: str = "int8"  # int8, float16, float32
-    language: Optional[str] = None  # None = auto-detect, or "en", "es", etc.
+    language: str | None = None  # None = auto-detect, or "en", "es", etc.
     model_cache_dir: Path = field(default_factory=lambda: Path.home() / ".cache" / "whisper")
 
     @classmethod
@@ -521,7 +522,7 @@ class TTSConfig(BaseConfig):
     cache_max_size_mb: int = 500
 
     # Active Qwen3 voice (selected from cloned voice library)
-    active_qwen3_voice: Optional[str] = None
+    active_qwen3_voice: str | None = None
 
     # Queue settings (for TTSQueue - async synthesis)
     enable_queue: bool = True
@@ -664,7 +665,7 @@ class Qwen3Config(BaseConfig):
             raise ValueError(f"min_audio_duration must be positive, got {self.min_audio_duration}")
 
         if self.max_audio_duration <= self.min_audio_duration:
-            raise ValueError(f"max_audio_duration must be greater than min_audio_duration")
+            raise ValueError("max_audio_duration must be greater than min_audio_duration")
 
         if self.max_text_length <= 0:
             raise ValueError(f"max_text_length must be positive, got {self.max_text_length}")
@@ -757,7 +758,7 @@ class ConversationModeConfig(BaseConfig):
     auto_resume_listening: bool = True  # Resume listening after TTS finishes
 
     # Voice settings for conversation mode
-    tts_voice: Optional[str] = None  # Voice to use (None = use default)
+    tts_voice: str | None = None  # Voice to use (None = use default)
 
     # Brief response settings
     brief_response_max_tokens: int = 200  # Limit tokens for voice responses

@@ -17,12 +17,12 @@ Expected benefits:
 """
 
 import hashlib
+import logging
 import pickle
 import time
-import logging
+from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Optional, Dict, Tuple, Any
-from dataclasses import dataclass, asdict
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -55,7 +55,7 @@ class CachedAudio:
     access_count: int
     size_bytes: int
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary (excluding audio_bytes for metadata)."""
         data = asdict(self)
         data.pop("audio_bytes", None)  # Don't include in metadata
@@ -102,7 +102,7 @@ class TTSCache:
         self.max_size_bytes = max_size_mb * 1024 * 1024
 
         # In-memory cache (key -> CachedAudio)
-        self.cache: Dict[str, CachedAudio] = {}
+        self.cache: dict[str, CachedAudio] = {}
 
         # Stats
         self.hits = 0
@@ -154,7 +154,7 @@ class TTSCache:
         voice_id: str,
         speed: float,
         engine: str,
-    ) -> Optional[bytes]:
+    ) -> bytes | None:
         """Get cached audio if available.
 
         Args:
@@ -358,7 +358,7 @@ class TTSCache:
         total = self.hits + self.misses
         return self.hits / total if total > 0 else 0.0
 
-    def get_stats(self) -> Dict[str, Any]:
+    def get_stats(self) -> dict[str, Any]:
         """Get cache statistics.
 
         Returns:
@@ -393,7 +393,7 @@ class TTSCache:
 
         logger.info("✓ Cache cleared")
 
-    def get_cache_info(self, cache_key: str) -> Optional[Dict[str, Any]]:
+    def get_cache_info(self, cache_key: str) -> dict[str, Any] | None:
         """Get metadata for a cached entry.
 
         Args:

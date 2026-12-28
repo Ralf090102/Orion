@@ -32,7 +32,7 @@ class ThreadSafeEventQueue(Generic[T]):
     sentinel meaning "no more events"."""
 
     def __init__(self) -> None:
-        self._queue: "asyncio.Queue[T | None]" = asyncio.Queue()
+        self._queue: asyncio.Queue[T | None] = asyncio.Queue()
         self._loop: asyncio.AbstractEventLoop | None = None
 
     def bind_loop(self, loop: asyncio.AbstractEventLoop) -> None:

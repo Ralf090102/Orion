@@ -9,7 +9,6 @@ import base64
 import logging
 import tempfile
 from pathlib import Path
-from typing import Optional
 
 from src.core.ingest import DocumentProcessor
 from src.utilities.config import OrionConfig
@@ -17,7 +16,7 @@ from src.utilities.config import OrionConfig
 logger = logging.getLogger(__name__)
 
 
-def parse_uploaded_file(file_data: dict, config: Optional[OrionConfig] = None) -> tuple[str, dict]:
+def parse_uploaded_file(file_data: dict, config: OrionConfig | None = None) -> tuple[str, dict]:
     """
     Parse an uploaded file and extract text content.
 
@@ -127,7 +126,7 @@ Size: {metadata.get('file_size', 0)} bytes
 
 
 def parse_multiple_files(
-    files: list[dict], config: Optional[OrionConfig] = None, max_per_file: int = 5000
+    files: list[dict], config: OrionConfig | None = None, max_per_file: int = 5000
 ) -> tuple[str, list[dict]]:
     """
     Parse multiple uploaded files and combine their content.

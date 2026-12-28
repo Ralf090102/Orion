@@ -13,14 +13,14 @@ Features:
 - Graceful fallback to Piper if Qwen3 unavailable
 """
 
-import os
+import io
 import json
 import logging
-from pathlib import Path
-from typing import Optional, List, Dict, Any, Tuple
-from dataclasses import dataclass
-import io
+import os
 import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -67,11 +67,11 @@ class UnifiedTTSManager:
         self.tts_config = config.tts
         self.qwen3_config = config.qwen3
 
-        self.voice_catalog: Dict[str, VoiceInfo] = {}
+        self.voice_catalog: dict[str, VoiceInfo] = {}
 
         # Engine managers (lazy loading)
         self.piper_voice = None
-        self.current_piper_voice: Optional[str] = None
+        self.current_piper_voice: str | None = None
         self._qwen3_manager = None  # Private: use qwen3_manager property for lazy loading
 
         # Cache and queue (optional, set via setters)
@@ -107,8 +107,9 @@ class UnifiedTTSManager:
         """Lazy import of TTS dependencies."""
         if self._piper_module is None:
             try:
-                from piper import PiperVoice
                 import wave
+
+                from piper import PiperVoice
 
                 self._piper_module = PiperVoice
                 self._wave_module = wave
@@ -169,13 +170,13 @@ class UnifiedTTSManager:
             return None
 
         # Initialize Qwen3 on first access
-        logger.info("Lazy-loading Qwen3-TTS manager (enabled={}, first access)...".format(self.qwen3_config.enabled))
+        logger.info(f"Lazy-loading Qwen3-TTS manager (enabled={self.qwen3_config.enabled}, first access)...")
         try:
             self._init_qwen3()
             if self._qwen3_manager is None:
                 logger.error("Qwen3-TTS initialization completed but manager is still None")
             else:
-                logger.info(f"✓ Qwen3-TTS manager lazy-loaded successfully")
+                logger.info("✓ Qwen3-TTS manager lazy-loaded successfully")
             return self._qwen3_manager
         except Exception as e:
             logger.error(f"Failed to lazy-load Qwen3-TTS: {e}", exc_info=True)
@@ -241,10 +242,10 @@ class UnifiedTTSManager:
 
         logger.info(f"✓ Loaded {len(self.voice_catalog)} voices from local models")
 
-    def _load_voice_metadata(self, json_path: Path) -> Dict[str, Any]:
+    def _load_voice_metadata(self, json_path: Path) -> dict[str, Any]:
         """Load voice metadata from .onnx.json config file."""
         try:
-            with open(json_path, "r", encoding="utf-8") as f:
+            with open(json_path, encoding="utf-8") as f:
                 data = json.load(f)
                 # Extract relevant metadata
                 dataset = data.get("dataset", "")
@@ -266,7 +267,7 @@ class UnifiedTTSManager:
         voice_path = self.onnx_dir / f"{voice_id}.onnx"
         return voice_path.exists()
 
-    def list_voices(self, language_filter: Optional[str] = None) -> List[VoiceInfo]:
+    def list_voices(self, language_filter: str | None = None) -> list[VoiceInfo]:
         """
         List all available voices.
 
@@ -343,7 +344,7 @@ class UnifiedTTSManager:
             logger.error(f"Failed to load Piper voice '{voice_id}': {e}")
             raise
 
-    def _detect_engine(self, voice_id: Optional[str]) -> str:
+    def _detect_engine(self, voice_id: str | None) -> str:
         """Detect which engine to use for a voice.
 
         Args:
@@ -372,8 +373,8 @@ class UnifiedTTSManager:
     def synthesize(
         self,
         text: str,
-        voice_id: Optional[str] = None,
-        speed: Optional[float] = None,
+        voice_id: str | None = None,
+        speed: float | None = None,
         output_format: str = "wav",
         language: str = "en",
     ) -> bytes:
@@ -502,8 +503,8 @@ class UnifiedTTSManager:
     def synthesize_stream(
         self,
         text: str,
-        voice_id: Optional[str] = None,
-        speed: Optional[float] = None,
+        voice_id: str | None = None,
+        speed: float | None = None,
         output_format: str = "wav",
         language: str = "en",
     ):
@@ -586,8 +587,9 @@ class UnifiedTTSManager:
             )
 
             # Convert to WAV bytes
-            import soundfile as sf
             import io
+
+            import soundfile as sf
 
             buffer = io.BytesIO()
             sf.write(buffer, audio_array, sample_rate, format="wav")
@@ -652,7 +654,7 @@ class UnifiedTTSManager:
         self.unload()  # Unload Piper
         self.unload_qwen3()  # Unload Qwen3
 
-    def get_current_voice_info(self) -> Optional[VoiceInfo]:
+    def get_current_voice_info(self) -> VoiceInfo | None:
         """Get information about currently loaded voice."""
         # Check Piper first (more common)
         if self.current_piper_voice:

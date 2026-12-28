@@ -5,7 +5,6 @@ Models for reading and updating system configuration dynamically.
 """
 
 from datetime import datetime
-from typing import Any, Optional
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -33,10 +32,10 @@ class EmbeddingSettings(BaseModel):
 class EmbeddingSettingsUpdate(BaseModel):
     """Embedding settings update (partial)."""
 
-    model: Optional[str] = Field(None, description="Embedding model name")
-    batch_size: Optional[int] = Field(None, ge=1, le=256, description="Batch size (1-256)")
-    timeout: Optional[int] = Field(None, ge=10, description="Timeout in seconds (min 10)")
-    cache_embeddings: Optional[bool] = Field(None, description="Enable embedding cache")
+    model: str | None = Field(None, description="Embedding model name")
+    batch_size: int | None = Field(None, ge=1, le=256, description="Batch size (1-256)")
+    timeout: int | None = Field(None, ge=10, description="Timeout in seconds (min 10)")
+    cache_embeddings: bool | None = Field(None, description="Enable embedding cache")
 
 
 # ========== CHUNKING SETTINGS ==========
@@ -64,15 +63,15 @@ class ChunkingSettings(BaseModel):
 class ChunkingSettingsUpdate(BaseModel):
     """Chunking settings update (partial)."""
 
-    strategy: Optional[str] = Field(None, description="Chunking strategy")
-    chunk_size: Optional[int] = Field(None, ge=100, le=2048, description="Chunk size (100-2048)")
-    chunk_overlap: Optional[int] = Field(None, ge=0, le=512, description="Chunk overlap (0-512)")
-    max_chunk_size: Optional[int] = Field(None, ge=100, le=4096, description="Max chunk size")
-    min_chunk_size: Optional[int] = Field(None, ge=50, le=1024, description="Min chunk size")
+    strategy: str | None = Field(None, description="Chunking strategy")
+    chunk_size: int | None = Field(None, ge=100, le=2048, description="Chunk size (100-2048)")
+    chunk_overlap: int | None = Field(None, ge=0, le=512, description="Chunk overlap (0-512)")
+    max_chunk_size: int | None = Field(None, ge=100, le=4096, description="Max chunk size")
+    min_chunk_size: int | None = Field(None, ge=50, le=1024, description="Min chunk size")
 
     @field_validator("strategy")
     @classmethod
-    def validate_strategy(cls, v: Optional[str]) -> Optional[str]:
+    def validate_strategy(cls, v: str | None) -> str | None:
         """Validate chunking strategy."""
         if v is not None and v not in ("recursive", "semantic", "smart"):
             raise ValueError("strategy must be 'recursive', 'semantic', or 'smart'")
@@ -116,17 +115,17 @@ class RetrievalSettings(BaseModel):
 class RetrievalSettingsUpdate(BaseModel):
     """Retrieval settings update (partial)."""
 
-    default_k: Optional[int] = Field(None, ge=1, le=50, description="Default k (1-50)")
-    max_k: Optional[int] = Field(None, ge=1, le=100, description="Max k (1-100)")
-    similarity_threshold: Optional[float] = Field(None, ge=0.0, le=1.0, description="Similarity threshold")
-    enable_reranking: Optional[bool] = Field(None, description="Enable reranking")
-    enable_hybrid_search: Optional[bool] = Field(None, description="Enable hybrid search")
-    semantic_weight: Optional[float] = Field(None, ge=0.0, le=1.0, description="Semantic weight (0-1)")
-    keyword_weight: Optional[float] = Field(None, ge=0.0, le=1.0, description="Keyword weight (0-1)")
-    enable_mmr: Optional[bool] = Field(None, description="Enable MMR")
-    mmr_diversity_bias: Optional[float] = Field(None, ge=0.0, le=1.0, description="MMR diversity (0-1)")
-    mmr_fetch_k: Optional[int] = Field(None, ge=1, le=200, description="Candidates for the reranker (1-200)")
-    mmr_threshold: Optional[float] = Field(None, ge=0.0, le=1.0, description="MMR threshold (0-1)")
+    default_k: int | None = Field(None, ge=1, le=50, description="Default k (1-50)")
+    max_k: int | None = Field(None, ge=1, le=100, description="Max k (1-100)")
+    similarity_threshold: float | None = Field(None, ge=0.0, le=1.0, description="Similarity threshold")
+    enable_reranking: bool | None = Field(None, description="Enable reranking")
+    enable_hybrid_search: bool | None = Field(None, description="Enable hybrid search")
+    semantic_weight: float | None = Field(None, ge=0.0, le=1.0, description="Semantic weight (0-1)")
+    keyword_weight: float | None = Field(None, ge=0.0, le=1.0, description="Keyword weight (0-1)")
+    enable_mmr: bool | None = Field(None, description="Enable MMR")
+    mmr_diversity_bias: float | None = Field(None, ge=0.0, le=1.0, description="MMR diversity (0-1)")
+    mmr_fetch_k: int | None = Field(None, ge=1, le=200, description="Candidates for the reranker (1-200)")
+    mmr_threshold: float | None = Field(None, ge=0.0, le=1.0, description="MMR threshold (0-1)")
 
 
 # ========== RERANKER SETTINGS ==========
@@ -154,11 +153,11 @@ class RerankerSettings(BaseModel):
 class RerankerSettingsUpdate(BaseModel):
     """Reranker settings update (partial)."""
 
-    model: Optional[str] = Field(None, description="Reranker model name")
-    batch_size: Optional[int] = Field(None, ge=1, le=128, description="Batch size (1-128)")
-    timeout: Optional[int] = Field(None, ge=10, description="Timeout (min 10s)")
-    top_k: Optional[int] = Field(None, ge=1, le=50, description="Top k (1-50)")
-    score_threshold: Optional[float] = Field(None, allow_inf_nan=False, description="Score threshold (a logit, can be below 0)")
+    model: str | None = Field(None, description="Reranker model name")
+    batch_size: int | None = Field(None, ge=1, le=128, description="Batch size (1-128)")
+    timeout: int | None = Field(None, ge=10, description="Timeout (min 10s)")
+    top_k: int | None = Field(None, ge=1, le=50, description="Top k (1-50)")
+    score_threshold: float | None = Field(None, allow_inf_nan=False, description="Score threshold (a logit, can be below 0)")
 
 
 # ========== GENERATION SETTINGS ==========
@@ -198,21 +197,21 @@ class GenerationSettings(BaseModel):
 class GenerationSettingsUpdate(BaseModel):
     """Generation settings update (partial)."""
 
-    mode: Optional[str] = Field(None, description="Generation mode")
-    enable_citations: Optional[bool] = Field(None, description="Enable citations")
-    citation_format: Optional[str] = Field(None, description="Citation format")
-    max_context_chunks: Optional[int] = Field(None, ge=1, le=20, description="Max context chunks (1-20)")
-    validate_citations: Optional[bool] = Field(None, description="Validate citations")
-    expand_citations: Optional[bool] = Field(None, description="Expand citations")
-    max_history_messages: Optional[int] = Field(None, ge=1, le=50, description="Max history (1-50)")
-    enable_rag_augmentation: Optional[bool] = Field(None, description="Enable RAG in chat")
-    rag_trigger_mode: Optional[str] = Field(None, description="RAG trigger mode")
-    max_total_tokens: Optional[int] = Field(None, ge=512, le=32768, description="Context window (512-32768)")
-    reserve_tokens_for_response: Optional[int] = Field(None, ge=128, le=4096, description="Reserve tokens (128-4096)")
+    mode: str | None = Field(None, description="Generation mode")
+    enable_citations: bool | None = Field(None, description="Enable citations")
+    citation_format: str | None = Field(None, description="Citation format")
+    max_context_chunks: int | None = Field(None, ge=1, le=20, description="Max context chunks (1-20)")
+    validate_citations: bool | None = Field(None, description="Validate citations")
+    expand_citations: bool | None = Field(None, description="Expand citations")
+    max_history_messages: int | None = Field(None, ge=1, le=50, description="Max history (1-50)")
+    enable_rag_augmentation: bool | None = Field(None, description="Enable RAG in chat")
+    rag_trigger_mode: str | None = Field(None, description="RAG trigger mode")
+    max_total_tokens: int | None = Field(None, ge=512, le=32768, description="Context window (512-32768)")
+    reserve_tokens_for_response: int | None = Field(None, ge=128, le=4096, description="Reserve tokens (128-4096)")
 
     @field_validator("mode")
     @classmethod
-    def validate_mode(cls, v: Optional[str]) -> Optional[str]:
+    def validate_mode(cls, v: str | None) -> str | None:
         """Validate generation mode."""
         if v is not None and v not in ("rag", "chat"):
             raise ValueError("mode must be 'rag' or 'chat'")
@@ -220,7 +219,7 @@ class GenerationSettingsUpdate(BaseModel):
 
     @field_validator("rag_trigger_mode")
     @classmethod
-    def validate_rag_trigger_mode(cls, v: Optional[str]) -> Optional[str]:
+    def validate_rag_trigger_mode(cls, v: str | None) -> str | None:
         """Validate RAG trigger mode."""
         if v is not None and v not in ("always", "auto", "manual", "never"):
             raise ValueError("rag_trigger_mode must be 'always', 'auto', 'manual', or 'never'")
@@ -250,13 +249,13 @@ class VectorStoreSettings(BaseModel):
 class VectorStoreSettingsUpdate(BaseModel):
     """Vector store settings update (partial)."""
 
-    collection_name: Optional[str] = Field(None, min_length=1, description="Collection name")
-    distance_metric: Optional[str] = Field(None, description="Distance metric")
-    batch_size: Optional[int] = Field(None, ge=1, le=256, description="Batch size (1-256)")
+    collection_name: str | None = Field(None, min_length=1, description="Collection name")
+    distance_metric: str | None = Field(None, description="Distance metric")
+    batch_size: int | None = Field(None, ge=1, le=256, description="Batch size (1-256)")
 
     @field_validator("distance_metric")
     @classmethod
-    def validate_distance_metric(cls, v: Optional[str]) -> Optional[str]:
+    def validate_distance_metric(cls, v: str | None) -> str | None:
         """Validate distance metric."""
         if v is not None and v not in ("cosine", "l2", "ip"):
             raise ValueError("distance_metric must be 'cosine', 'l2', or 'ip'")
@@ -286,10 +285,10 @@ class GPUSettings(BaseModel):
 class GPUSettingsUpdate(BaseModel):
     """GPU settings update (partial)."""
 
-    enabled: Optional[bool] = Field(None, description="Enable GPU")
-    auto_detect: Optional[bool] = Field(None, description="Auto-detect GPU")
-    preferred_device: Optional[str] = Field(None, description="Preferred device")
-    fallback_to_cpu: Optional[bool] = Field(None, description="Fallback to CPU")
+    enabled: bool | None = Field(None, description="Enable GPU")
+    auto_detect: bool | None = Field(None, description="Auto-detect GPU")
+    preferred_device: str | None = Field(None, description="Preferred device")
+    fallback_to_cpu: bool | None = Field(None, description="Fallback to CPU")
 
 
 # ========== COMPLETE SETTINGS RESPONSE ==========
@@ -303,7 +302,7 @@ class SettingsResponse(BaseModel):
     generation: GenerationSettings
     vectorstore: VectorStoreSettings
     gpu: GPUSettings
-    last_updated: Optional[datetime] = Field(None, description="Last settings update timestamp")
+    last_updated: datetime | None = Field(None, description="Last settings update timestamp")
 
     class Config:
         json_schema_extra = {
@@ -320,13 +319,13 @@ class SettingsResponse(BaseModel):
 class SettingsUpdateRequest(BaseModel):
     """Request to update multiple settings categories."""
 
-    embedding: Optional[EmbeddingSettingsUpdate] = None
-    chunking: Optional[ChunkingSettingsUpdate] = None
-    retrieval: Optional[RetrievalSettingsUpdate] = None
-    reranker: Optional[RerankerSettingsUpdate] = None
-    generation: Optional[GenerationSettingsUpdate] = None
-    vectorstore: Optional[VectorStoreSettingsUpdate] = None
-    gpu: Optional[GPUSettingsUpdate] = None
+    embedding: EmbeddingSettingsUpdate | None = None
+    chunking: ChunkingSettingsUpdate | None = None
+    retrieval: RetrievalSettingsUpdate | None = None
+    reranker: RerankerSettingsUpdate | None = None
+    generation: GenerationSettingsUpdate | None = None
+    vectorstore: VectorStoreSettingsUpdate | None = None
+    gpu: GPUSettingsUpdate | None = None
 
     class Config:
         json_schema_extra = {

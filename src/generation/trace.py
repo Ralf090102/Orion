@@ -22,13 +22,13 @@ separate, later decision.
 """
 
 from dataclasses import asdict, dataclass, field
-from typing import Any, Optional
+from typing import Any
 
 
 @dataclass
 class QueryTrace:
     request_id: str
-    session_id: Optional[str]
+    session_id: str | None
     query_text: str
     search_type: str = "hybrid"
 
@@ -43,12 +43,12 @@ class QueryTrace:
     # What actually entered the prompt: [{"source_file", "citation_text", "final_score", "length"}, ...]
     context_chunks: list[dict[str, Any]] = field(default_factory=list)
 
-    model: Optional[str] = None
-    timing: Optional[dict[str, float]] = None
+    model: str | None = None
+    timing: dict[str, float] | None = None
 
     rag_retrieval_triggered: bool = False
     rag_retrieval_failed: bool = False
-    rag_retrieval_error: Optional[str] = None
+    rag_retrieval_error: str | None = None
 
     def to_json_dict(self) -> dict[str, Any]:
         return asdict(self)

@@ -8,8 +8,9 @@ Uses singleton pattern for heavy components (retriever, generator).
 import logging
 import os
 import threading
+from collections.abc import Callable
 from pathlib import Path
-from typing import Callable, Optional, TYPE_CHECKING, TypeVar
+from typing import TYPE_CHECKING, Optional, TypeVar
 
 from fastapi import Depends, HTTPException, status
 
@@ -23,7 +24,7 @@ logger = logging.getLogger(__name__)
 T = TypeVar("T")
 
 
-def _get_or_init(current: Optional[T], factory: Callable[[], T], error_message: str) -> T:
+def _get_or_init(current: T | None, factory: Callable[[], T], error_message: str) -> T:
     """
     Return `current` if it's already been constructed, otherwise build it via
     `factory` -- the "lazy singleton, 503 on init failure" skeleton shared by
@@ -49,7 +50,7 @@ def _get_or_init(current: Optional[T], factory: Callable[[], T], error_message: 
         )
 
 
-def _session_storage_dir() -> Optional[Path]:
+def _session_storage_dir() -> Path | None:
     """
     Where to persist chat sessions.
 
@@ -97,10 +98,10 @@ def _build_config() -> OrionConfig:
 
 
 # ========== GLOBAL INSTANCES (SINGLETONS) ==========
-_config: Optional[OrionConfig] = None
-_session_manager: Optional[SessionManager] = None
-_retriever: Optional[OrionRetriever] = None
-_generator: Optional[AnswerGenerator] = None
+_config: OrionConfig | None = None
+_session_manager: SessionManager | None = None
+_retriever: OrionRetriever | None = None
+_generator: AnswerGenerator | None = None
 _tts_manager: Optional["UnifiedTTSManager"] = None  # Forward reference for lazy import
 
 if TYPE_CHECKING:
