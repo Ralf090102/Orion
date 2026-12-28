@@ -221,7 +221,7 @@ async def get_whisper_config(
     Returns:
         WhisperConfigResponse with current settings
     """
-    whisper_manager = get_whisper_manager()
+    get_whisper_manager()
 
     return WhisperConfigResponse(
         status="success",

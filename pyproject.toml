@@ -97,7 +97,14 @@ exclude = [
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "N", "UP"]
-ignore = ["E203"]
+ignore = [
+    "E203",  # Black puts a space before the colon of a slice
+    "E501",  # Black wraps the code; what is left are long messages
+    "N806",  # constants inside a function are written in capitals here
+]
+
+[tool.ruff.lint.per-file-ignores]
+"backend/app.py" = ["E402"]  # logging is set up before the imports, so that they can log
 
 [tool.pytest.ini_options]
 testpaths = ["test"]

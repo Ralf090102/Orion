@@ -240,7 +240,7 @@ class Qwen3Manager:
             True if flash-attn is installed
         """
         try:
-            import flash_attn
+            import flash_attn  # noqa: F401  # imported to see that it loads, not only that it's there
 
             return True
         except ImportError:

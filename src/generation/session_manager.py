@@ -120,19 +120,19 @@ class SessionManager:
                 content TEXT NOT NULL,
                 tokens INTEGER DEFAULT 0,
                 timestamp TEXT NOT NULL,
-                
+
                 -- Metadata fields
                 model TEXT,
                 rag_triggered BOOLEAN DEFAULT 0,
                 processing_time_ms INTEGER,
                 metadata_json TEXT,
-                
+
                 -- Future branching support (inactive for now)
                 parent_id TEXT,
                 is_active BOOLEAN DEFAULT 1,
                 edited_from TEXT,
                 version INTEGER DEFAULT 1,
-                
+
                 FOREIGN KEY (session_id) REFERENCES sessions(session_id) ON DELETE CASCADE,
                 FOREIGN KEY (parent_id) REFERENCES messages(id) ON DELETE CASCADE
             )
@@ -174,27 +174,27 @@ class SessionManager:
         """)
 
         cursor.execute("""
-            CREATE INDEX IF NOT EXISTS idx_messages_rag 
+            CREATE INDEX IF NOT EXISTS idx_messages_rag
             ON messages(rag_triggered) WHERE rag_triggered = 1
         """)
 
         cursor.execute("""
-            CREATE INDEX IF NOT EXISTS idx_messages_parent 
+            CREATE INDEX IF NOT EXISTS idx_messages_parent
             ON messages(parent_id) WHERE parent_id IS NOT NULL
         """)
 
         cursor.execute("""
-            CREATE INDEX IF NOT EXISTS idx_sources_message 
+            CREATE INDEX IF NOT EXISTS idx_sources_message
             ON message_sources(message_id)
         """)
 
         cursor.execute("""
-            CREATE INDEX IF NOT EXISTS idx_sessions_updated 
+            CREATE INDEX IF NOT EXISTS idx_sessions_updated
             ON sessions(updated_at DESC)
         """)
 
         cursor.execute("""
-            CREATE INDEX IF NOT EXISTS idx_sessions_title 
+            CREATE INDEX IF NOT EXISTS idx_sessions_title
             ON sessions(title)
         """)
 
@@ -347,8 +347,8 @@ class SessionManager:
                 # Update session metadata
                 cursor.execute(
                     """
-                    UPDATE sessions 
-                    SET message_count = message_count - ?, 
+                    UPDATE sessions
+                    SET message_count = message_count - ?,
                         updated_at = ?
                     WHERE session_id = ?
                     """,
@@ -716,7 +716,7 @@ class SessionManager:
 
             cursor.execute(
                 """
-                INSERT OR REPLACE INTO sessions 
+                INSERT OR REPLACE INTO sessions
                 (session_id, created_at, updated_at, title, message_count, last_model, metadata_json)
                 VALUES (?, ?, ?, ?, ?, ?, ?)
             """,
@@ -775,7 +775,7 @@ class SessionManager:
             # Update message count
             cursor.execute(
                 """
-                UPDATE sessions 
+                UPDATE sessions
                 SET message_count = message_count + 1
                 WHERE session_id = ?
             """,
@@ -839,7 +839,7 @@ class SessionManager:
             cursor.execute("DELETE FROM messages WHERE session_id = ?", (session_id,))
             cursor.execute(
                 """
-                UPDATE sessions 
+                UPDATE sessions
                 SET message_count = 0
                 WHERE session_id = ?
             """,
@@ -862,7 +862,7 @@ class SessionManager:
 
             cursor.execute(
                 """
-                UPDATE sessions 
+                UPDATE sessions
                 SET updated_at = ?
                 WHERE session_id = ?
             """,
@@ -937,7 +937,7 @@ class SessionManager:
             # Load session metadata
             cursor.execute(
                 """
-                SELECT session_id, created_at, updated_at, title, last_model, metadata_json 
+                SELECT session_id, created_at, updated_at, title, last_model, metadata_json
                 FROM sessions
                 WHERE session_id = ?
             """,
@@ -957,7 +957,7 @@ class SessionManager:
                 SELECT id, role, content, tokens, timestamp,
                        model, rag_triggered, processing_time_ms, metadata_json,
                        parent_id, is_active, version
-                FROM messages 
+                FROM messages
                 WHERE session_id = ?
                 ORDER BY timestamp ASC
             """,
@@ -1095,7 +1095,7 @@ class SessionManager:
 
                 cursor.execute(
                     """
-                    DELETE FROM sessions 
+                    DELETE FROM sessions
                     WHERE updated_at < ?
                 """,
                     (cutoff_iso,),

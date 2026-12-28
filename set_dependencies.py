@@ -198,7 +198,7 @@ def main(argv: list[str] | None = None) -> int:
 
     # Show info only (when --no-install is used)
     print("Detected profiles:")
-    print(" - core: %d packages" % len(core))
+    print(f" - core: {len(core)} packages")
     for k, v in extras.items():
         print(f" - {k}: {len(v)} packages")
     print("\nUsage:")

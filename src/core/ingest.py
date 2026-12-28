@@ -536,8 +536,6 @@ class DocumentProcessor:
             loader = loader_class(str(file_path))
             documents = loader.load()
 
-            file_hash = self.get_file_hash(file_path)
-
             # Enrich metadata
             for doc in documents:
                 if "file_name" not in doc.metadata:

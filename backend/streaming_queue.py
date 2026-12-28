@@ -19,14 +19,11 @@ forcing either caller's drain-loop shape to change.
 
 import asyncio
 import logging
-from typing import Generic, TypeVar
 
 logger = logging.getLogger(__name__)
 
-T = TypeVar("T")
 
-
-class ThreadSafeEventQueue(Generic[T]):
+class ThreadSafeEventQueue[T]:
     """Relays events pushed from a worker thread to the asyncio event loop
     that owns this queue, via loop.call_soon_threadsafe. A None item is the
     sentinel meaning "no more events"."""

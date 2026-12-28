@@ -3,6 +3,7 @@ Handles interaction with Ollama LLM models.
 """
 
 import time
+from collections.abc import Callable
 from threading import Lock
 from typing import TYPE_CHECKING, Optional
 
@@ -298,7 +299,7 @@ class OllamaClient:
         top_p: float = 0.9,
         max_tokens: int | None = None,
         stream: bool = False,
-        on_token: callable | None = None,
+        on_token: Callable[[str], None] | None = None,
     ) -> dict:
         """
         Generate a response using the Ollama API.

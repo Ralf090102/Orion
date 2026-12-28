@@ -231,7 +231,7 @@ def ingest(
             return
 
     # Regular ingestion
-    with console.status("[bold green]Ingesting documents...") as status:
+    with console.status("[bold green]Ingesting documents..."):
         start_time = time.time()
 
         try:
@@ -306,7 +306,7 @@ def query(
 
     console.print(f"🔍 Query: [bold cyan]{question}[/bold cyan]\n")
 
-    with console.status("[bold green]Searching knowledge base...") as status:
+    with console.status("[bold green]Searching knowledge base..."):
         try:
             start_time = time.time()
 
@@ -393,7 +393,7 @@ def ask(
 
     console.print(f"💬 Question: [bold cyan]{question}[/bold cyan]\n")
 
-    with console.status("[bold green]Generating answer...") as status:
+    with console.status("[bold green]Generating answer..."):
         try:
             start_time = time.time()
 

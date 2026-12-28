@@ -340,7 +340,7 @@ async def readiness_check(
         # Try to get a retriever instance (will lazy-load if needed)
         from backend.dependencies import get_retriever_dependency
 
-        retriever = get_retriever_dependency(config)
+        get_retriever_dependency(config)
         checks["vector_store"] = "ready"
     except Exception as e:
         checks["vector_store"] = f"error: {str(e)}"
@@ -350,7 +350,7 @@ async def readiness_check(
     try:
         from backend.dependencies import get_session_manager_dependency
 
-        session_manager = get_session_manager_dependency()
+        get_session_manager_dependency()
         checks["session_manager"] = "ready"
     except Exception as e:
         checks["session_manager"] = f"error: {str(e)}"
