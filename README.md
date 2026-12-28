@@ -182,6 +182,8 @@ ORION_TTS_DEFAULT_VOICE=en_US-amy-medium
 
 See [config.py](src/utilities/config.py) for all available options.
 
+The app and the CLI's `query` and `ask` don't read the embedding and retrieval variables yet. There, the settings page changes the values until the next restart, and `config.py` holds the defaults.
+
 ---
 
 ## Usage

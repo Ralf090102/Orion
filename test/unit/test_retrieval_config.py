@@ -39,3 +39,12 @@ class TestRerankerCutoff:
 
         with pytest.raises(ValueError, match="score_threshold"):
             config.validate()
+
+
+@pytest.mark.unit
+def test_fewer_candidates_than_passages_are_refused_with_mmr_off():
+    config = OrionConfig()
+    config.rag.retrieval.mmr_fetch_k = config.rag.retrieval.default_k - 1
+
+    with pytest.raises(ValueError, match="mmr_fetch_k"):
+        config.validate()

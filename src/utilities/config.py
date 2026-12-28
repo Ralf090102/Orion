@@ -226,6 +226,8 @@ class RetrievalConfig(BaseConfig):
             raise ValueError("default_k must be positive")
         if self.max_k < self.default_k:
             raise ValueError("max_k must be >= default_k")
+        if self.mmr_fetch_k < self.default_k:
+            raise ValueError("mmr_fetch_k must be >= default_k")
         if not 0.0 <= self.similarity_threshold <= 1.0:
             raise ValueError("similarity_threshold must be between 0.0 and 1.0")
         if self.enable_hybrid_search:
@@ -238,8 +240,6 @@ class RetrievalConfig(BaseConfig):
         if self.enable_mmr:
             if not 0.0 <= self.mmr_diversity_bias <= 1.0:
                 raise ValueError("mmr_diversity_bias must be between 0.0 and 1.0")
-            if self.mmr_fetch_k < self.default_k:
-                raise ValueError("mmr_fetch_k must be >= default_k")
 
 
 @dataclass

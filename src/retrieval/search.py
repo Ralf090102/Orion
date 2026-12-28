@@ -510,7 +510,7 @@ class HybridSearcher:
 
         try:
             # Use mmr_fetch_k from config (default 20) to fetch more candidates
-            fetch_k = self.config.rag.retrieval.mmr_fetch_k
+            fetch_k = max(k, self.config.rag.retrieval.mmr_fetch_k)
             
             semantic_results = self.semantic_searcher.search(query=query, k=fetch_k, metadata_filter=metadata_filter)
 

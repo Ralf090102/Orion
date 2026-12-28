@@ -38,9 +38,11 @@ class QueryRequest(BaseModel):
     )
     similarity_threshold: Optional[float] = Field(
         default=None,
-        ge=0.0,
-        le=1.0,
-        description="Minimum score of a result (if None: no minimum with reranking, else the config default)",
+        allow_inf_nan=False,
+        description=(
+            "Minimum score of a result: a logit (about -11 to 11), or a similarity (0-1) with MMR. "
+            "If None, only MMR has a minimum, the config default"
+        ),
     )
     verbose: Optional[bool] = Field(
         default=False,
