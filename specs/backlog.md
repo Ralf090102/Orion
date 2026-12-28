@@ -1,0 +1,20 @@
+# Backlog
+
+## For v3 (after Lyra v4 and Libra v2)
+- **The reranker's cutoff.** Without it, 76 of 84 right passages are in the prompt instead of 60, and 15 of 16 questions gained got a right answer instead of 2; but 2 of 12 good answers got worse, in 7 of 10 repeats. Why later: nothing measures answers yet.
+- **Chunk size.** 57 of 232 passages are longer than the 128 tokens the embedding model reads, so their ends don't count in semantic search.
+- What Libra finds in Orion.
+
+## Deferred from v2 (2026-12-28)
+- The 84 type errors of the frontend. Why: the app works, and v2 is about the backend.
+- Speech recognition settings, which do nothing, and the microphone that may hear Orion speak. Why: voice doesn't help Libra or Lyra.
+- Attached files: the whole text is used as the search query, and a file that can't be read is skipped without a word. Why: no test needs it.
+- Changing the embedding model on the settings page, with a new index made for it. Why: read-only in v2.
+- Several knowledge bases. Why: large, and Libra can mark it "not supported".
+- Following a running answer word by word after coming back to its chat. Why: it is shown when it's finished.
+- Starting Ollama from Orion. Why: the message may be enough.
+
+## From before
+- A "why this answer" panel that reads the `QueryTrace`.
+- Text recognition for scanned PDFs.
+- Packages and frontend files that nothing uses.

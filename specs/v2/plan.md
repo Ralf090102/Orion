@@ -1,0 +1,56 @@
+---
+version: 2
+status: planning
+build: sequential
+---
+
+# Orion v2: keeps, updates and deletes correctly, and says when it found nothing
+
+## Goal
+Orion keeps, updates and deletes what you give it correctly, says when it found nothing, and can be tested from outside.
+
+## Why now
+- Orion is the test system for Libra (memory that is stale, leaks or doesn't delete) and Lyra (does a change make a RAG better). Decided by the user on 2026-12-28; it is not a product of its own.
+- The review of 2026-12-28 found one bug of each kind Libra tests for: an edited file keeps its old version in the index, two answers at once share one history, and a deleted chat stays in the database.
+- For 30 of 108 test questions no passage reaches the model. It then answered from general knowledge and said so in 2 of 30 cases. One sentence in the prompt made that 21 of 30.
+
+The numbers R1 to R16 in the tickets are the rows of that review.
+
+## In scope
+1. **Backend checks on GitHub** that run and can be green (R15).
+2. **Chats are kept**, and a deleted chat is deleted fully (R1, R13).
+3. **Stop stops, and chats don't mix** (R9).
+4. **A label when nothing was found** (R2).
+5. **Documents:** an edited file replaces its old version; list and delete single documents (R3).
+6. **Ingestion:** a true report, more kinds of files, no freezing (R7, R12).
+7. **Settings** that have an effect and survive a restart (R8, R11).
+8. **Start and connection:** this PC only, clear messages about Ollama, the first question as fast as the second (R5, R6, R10).
+9. **Cleaner text and a new development index** (R14, R16).
+10. **Version 0.2.0 installed on the user's PC**, without a public release.
+
+## Non-goals
+- The reranker's cutoff (R4). It needs answers to be measured, which is Lyra v4. It stays at −3.
+- Several knowledge bases. Libra marks that test "not supported".
+- Speech, attached files, another embedding model: `specs/backlog.md`.
+- A login or use from other devices.
+- A public release.
+
+## Decisions
+- **The program sets the "Not from your documents" label, not the model.** Beat: relying on the prompt alone, which the model followed in 21 of 30 cases. The prompt sentence comes on top.
+- **Chat still answers from general knowledge when nothing was found** (user, 2026-12-28). Beat: refusing, as `/api/ask` does and keeps doing.
+- **A document is its full path.** Beat: its content hash, which makes an edited file a second document and gives two copies of a file the same ids.
+- **A file that is gone from the disk stays in Orion, marked "file not found"** (user). Why: an unplugged drive would otherwise empty the knowledge base.
+- **Leaving a chat doesn't stop its answer; Stop keeps the part already written** (user).
+- **Orion tells the user that Ollama is off and doesn't start it** (user).
+- **Leftovers of deleted chats are removed for good at the first start** (user).
+- **The embedding model is read-only on the settings page.** Why: with settings that survive a restart, a changed model would leave the old index unreadable, and search would fall back to keywords without a word.
+- **`pre-v2` marks today's `main` (`a2dfd52`)**, so that Libra can test before and after.
+
+## How it is checked
+- Every bug fix starts with a test that fails on `pre-v2`.
+- Tests and checks never use the real data folders: `ORION_DATA_DIR` points to a temporary folder. The installed app is touched in ticket 10 only, after a backup.
+- Outside check: `lyra compare` with the 108 questions, which stay in `~/.lyra` and out of this repo, also in evidence files.
+- One heavy process at a time (Ollama, the API, a comparison): the PC has 16 GB.
+
+## Amendments
+None yet.
