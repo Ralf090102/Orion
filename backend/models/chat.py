@@ -152,6 +152,7 @@ class DeleteSessionResponse(BaseModel):
 # ========== INPUT TYPE ENUM ==========
 class InputType(str, Enum):
     """How the message was created."""
+
     TEXT = "text"
     VOICE = "voice"
 
@@ -168,7 +169,7 @@ class Message(BaseModel):
     content: str = Field(..., min_length=1, description="Message content")
     tokens: int = Field(default=0, description="Token count (estimated)")
     timestamp: str = Field(..., description="Message timestamp (ISO format)")
-    
+
     # Voice/Conversation mode fields
     input_type: Optional[InputType] = Field(
         default=InputType.TEXT,
@@ -362,7 +363,7 @@ class ChatStreamChunk(BaseModel):
 # ========== WEBSOCKET MODELS ==========
 class WebSocketChatOptions(BaseModel):
     """Options for WebSocket chat messages (passed in 'data' field)."""
-    
+
     rag_mode: Optional[str] = Field(
         default=None,
         description="RAG trigger mode: always/auto/manual/never",

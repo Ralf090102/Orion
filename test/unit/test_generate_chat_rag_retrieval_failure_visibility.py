@@ -36,9 +36,7 @@ def generator():
     # Simulate the real failure mode found live: an empty/misconfigured
     # knowledge base raises ValueError from OrionRetriever.query().
     gen.retriever = MagicMock()
-    gen.retriever.query.side_effect = ValueError(
-        "No documents found in knowledge base. Please run ingestion first."
-    )
+    gen.retriever.query.side_effect = ValueError("No documents found in knowledge base. Please run ingestion first.")
     # Avoid a real Ollama call -- this test is about retrieval-failure
     # visibility, not LLM generation.
     gen.llm_client = MagicMock()

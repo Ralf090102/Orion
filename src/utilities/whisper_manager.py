@@ -22,7 +22,7 @@ logger = logging.getLogger(__name__)
 class WhisperManager:
     """
     Singleton manager for faster-whisper model.
-    
+
     Handles model loading, caching, and transcription.
     Thread-safe lazy initialization.
     """
@@ -50,7 +50,7 @@ class WhisperManager:
     def _load_model(self):
         """
         Load the Whisper model into memory.
-        
+
         This is called on first transcription request (lazy loading).
         Supports both CPU and GPU acceleration.
         """
@@ -87,17 +87,17 @@ class WhisperManager:
     ) -> dict:
         """
         Transcribe audio file to text.
-        
+
         Args:
             audio_path: Path to audio file (WAV, MP3, WebM, etc.)
             language: Language code (e.g., 'en', 'es'). None = auto-detect
-        
+
         Returns:
             Dictionary with:
                 - text: Transcribed text
                 - language: Detected/specified language
                 - duration: Audio duration in seconds
-                
+
         Raises:
             Exception: If transcription fails
         """
@@ -160,7 +160,7 @@ _whisper_manager: Optional[WhisperManager] = None
 def get_whisper_manager() -> WhisperManager:
     """
     Get the global WhisperManager instance.
-    
+
     Returns:
         WhisperManager singleton instance
     """

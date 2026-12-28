@@ -140,14 +140,14 @@ def _apply_settings_updates(
 ) -> tuple[list[str], list[str], list[str]]:
     """
     Apply settings updates to config.
-    
+
     Returns:
         Tuple of (updated_categories, requires_restart, warnings)
     """
     updated_categories = []
     requires_restart = []
     warnings = []
-    
+
     # Embedding updates
     if updates.embedding:
         updated_categories.append("embedding")
@@ -161,13 +161,14 @@ def _apply_settings_updates(
             config.rag.embedding.timeout = updates.embedding.timeout
         if updates.embedding.cache_embeddings is not None:
             config.rag.embedding.cache_embeddings = updates.embedding.cache_embeddings
-    
+
     # Chunking updates
     if updates.chunking:
         updated_categories.append("chunking")
         warnings.append("Chunking changes require re-ingesting documents to take effect")
         if updates.chunking.strategy is not None:
             from src.utilities.config import ChunkerType
+
             config.rag.chunking.strategy = ChunkerType(updates.chunking.strategy)
         if updates.chunking.chunk_size is not None:
             config.rag.chunking.chunk_size = updates.chunking.chunk_size
@@ -177,7 +178,7 @@ def _apply_settings_updates(
             config.rag.chunking.max_chunk_size = updates.chunking.max_chunk_size
         if updates.chunking.min_chunk_size is not None:
             config.rag.chunking.min_chunk_size = updates.chunking.min_chunk_size
-    
+
     # Retrieval updates
     if updates.retrieval:
         updated_categories.append("retrieval")
@@ -206,7 +207,7 @@ def _apply_settings_updates(
             config.rag.retrieval.mmr_fetch_k = updates.retrieval.mmr_fetch_k
         if updates.retrieval.mmr_threshold is not None:
             config.rag.retrieval.mmr_threshold = updates.retrieval.mmr_threshold
-    
+
     # Reranker updates
     if updates.reranker:
         updated_categories.append("reranker")
@@ -222,7 +223,7 @@ def _apply_settings_updates(
             config.rag.reranker.top_k = updates.reranker.top_k
         if updates.reranker.score_threshold is not None:
             config.rag.reranker.score_threshold = updates.reranker.score_threshold
-    
+
     # Generation updates
     if updates.generation:
         updated_categories.append("generation")
@@ -249,7 +250,7 @@ def _apply_settings_updates(
             config.rag.generation.max_total_tokens = updates.generation.max_total_tokens
         if updates.generation.reserve_tokens_for_response is not None:
             config.rag.generation.reserve_tokens_for_response = updates.generation.reserve_tokens_for_response
-    
+
     # Vector store updates
     if updates.vectorstore:
         updated_categories.append("vectorstore")
@@ -262,7 +263,7 @@ def _apply_settings_updates(
             requires_restart.append("retriever")
         if updates.vectorstore.batch_size is not None:
             config.rag.vectorstore.batch_size = updates.vectorstore.batch_size
-    
+
     # GPU updates
     if updates.gpu:
         updated_categories.append("gpu")
@@ -275,7 +276,7 @@ def _apply_settings_updates(
             config.gpu.preferred_device = updates.gpu.preferred_device
         if updates.gpu.fallback_to_cpu is not None:
             config.gpu.fallback_to_cpu = updates.gpu.fallback_to_cpu
-    
+
     return updated_categories, requires_restart, warnings
 
 
@@ -292,12 +293,12 @@ async def get_all_settings(
 ):
     """
     Get all current settings.
-    
+
     Returns the complete system configuration organized by category.
-    
+
     Args:
         config: Configuration instance (injected)
-        
+
     Returns:
         SettingsResponse with all settings
     """
@@ -318,21 +319,21 @@ async def get_settings_by_category(
 ):
     """
     Get settings for a specific category.
-    
+
     Args:
         category: Settings category to retrieve
         config: Configuration instance (injected)
-        
+
     Returns:
         Category-specific settings
-        
+
     Raises:
         HTTPException: If category is invalid
     """
     logger.info(f"Fetching {category} settings")
-    
+
     settings = _config_to_settings_response(config)
-    
+
     category_map = {
         "embedding": settings.embedding,
         "chunking": settings.chunking,
@@ -342,7 +343,7 @@ async def get_settings_by_category(
         "vectorstore": settings.vectorstore,
         "gpu": settings.gpu,
     }
-    
+
     return category_map[category]
 
 
@@ -360,38 +361,38 @@ async def update_settings(
 ):
     """
     Update system settings.
-    
+
     Allows updating multiple categories at once.
     Some changes may require component re-initialization.
-    
+
     Args:
         updates: Settings update request with optional category updates
         config: Configuration instance (injected)
-        
+
     Returns:
         SettingsUpdateResponse with updated settings and restart requirements
     """
     try:
         logger.info("Updating settings")
-        
+
         # Apply updates
         updated_categories, requires_restart, warnings = _apply_settings_updates(config, updates)
-        
+
         # Re-initialize components if needed
         if "retriever" in requires_restart:
             logger.info("Re-initializing retriever due to settings changes")
             reset_retriever()
-        
+
         if "generator" in requires_restart:
             logger.info("Re-initializing generator due to settings changes")
             reset_generator()
-        
+
         # Get updated settings
         updated_settings = _config_to_settings_response(config)
         updated_settings.last_updated = datetime.now()
-        
+
         logger.info(f"Settings updated: {updated_categories}")
-        
+
         return SettingsUpdateResponse(
             status="success",
             message=f"Updated {len(updated_categories)} categories successfully",
@@ -400,7 +401,7 @@ async def update_settings(
             warnings=warnings,
             settings=updated_settings,
         )
-        
+
     except Exception as e:
         logger.error(f"Failed to update settings: {e}", exc_info=True)
         raise HTTPException(
@@ -424,24 +425,24 @@ async def update_category_settings(
 ):
     """
     Update settings for a specific category.
-    
+
     Args:
         category: Settings category to update
         updates: Dictionary of setting updates
         config: Configuration instance (injected)
-        
+
     Returns:
         SettingsUpdateResponse with updated settings
-        
+
     Raises:
         HTTPException: If update fails or validation errors occur
     """
     try:
         logger.info(f"Updating {category} settings")
-        
+
         # Build update request for specific category
         update_request = SettingsUpdateRequest()
-        
+
         if category == "embedding":
             update_request.embedding = EmbeddingSettingsUpdate(**updates)
         elif category == "chunking":
@@ -456,20 +457,20 @@ async def update_category_settings(
             update_request.vectorstore = VectorStoreSettingsUpdate(**updates)
         elif category == "gpu":
             update_request.gpu = GPUSettingsUpdate(**updates)
-        
+
         # Apply updates
         updated_categories, requires_restart, warnings = _apply_settings_updates(config, update_request)
-        
+
         # Re-initialize components if needed
         if "retriever" in requires_restart:
             reset_retriever()
         if "generator" in requires_restart:
             reset_generator()
-        
+
         # Get updated settings
         updated_settings = _config_to_settings_response(config)
         updated_settings.last_updated = datetime.now()
-        
+
         return SettingsUpdateResponse(
             status="success",
             message=f"Updated {category} settings successfully",
@@ -478,7 +479,7 @@ async def update_category_settings(
             warnings=warnings,
             settings=updated_settings,
         )
-        
+
     except ValueError as e:
         logger.warning(f"Validation error updating {category}: {e}")
         raise HTTPException(
@@ -502,28 +503,31 @@ async def update_category_settings(
     tags=["Settings"],
 )
 async def reset_settings(
-    category: Literal["all", "embedding", "chunking", "retrieval", "reranker", "llm", "generation", "vectorstore", "gpu"] = "all",
+    category: Literal[
+        "all", "embedding", "chunking", "retrieval", "reranker", "llm", "generation", "vectorstore", "gpu"
+    ] = "all",
     config: OrionConfig = Depends(get_config_dependency),
 ):
     """
     Reset settings to defaults.
-    
+
     Args:
         category: Category to reset (default: all)
         config: Configuration instance (injected)
-        
+
     Returns:
         SettingsResetResponse with reset settings
     """
     try:
         logger.info(f"Resetting settings: {category}")
-        
+
         # Create default config
         from src.utilities.config import OrionConfig as DefaultConfig
+
         default_config = DefaultConfig()
-        
+
         reset_categories = []
-        
+
         if category == "all":
             # Reset everything
             config.rag = default_config.rag
@@ -558,20 +562,20 @@ async def reset_settings(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail=f"Invalid category: {category}",
                 )
-            
+
             reset_categories = [category]
-        
+
         updated_settings = _config_to_settings_response(config)
-        
+
         logger.info(f"Settings reset: {reset_categories}")
-        
+
         return SettingsResetResponse(
             status="success",
             message=f"Settings reset to defaults: {', '.join(reset_categories)}",
             reset_categories=reset_categories,
             settings=updated_settings,
         )
-        
+
     except HTTPException:
         raise
     except Exception as e:

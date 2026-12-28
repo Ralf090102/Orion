@@ -59,10 +59,10 @@ class ContextPreparer:
     def _normalize_source_file(self, source_file: str) -> str:
         """
         Normalize source file path by removing common base directories.
-        
+
         Args:
             source_file: Original file path
-            
+
         Returns:
             Normalized path with base directories removed
         """
@@ -128,10 +128,10 @@ class ContextPreparer:
     def _categorize_source(self, source_file: str) -> str:
         """
         Categorize the source type based on file path patterns.
-        
+
         Args:
             source_file: Path to source file
-            
+
         Returns:
             Source category: "wikipedia", "news_site", "pdf", "books", or "unknown"
         """
@@ -276,12 +276,12 @@ class ContextPreparer:
     def _remove_repetitive_phrases(self, text: str) -> str:
         """
         Remove repetitive phrase patterns from text.
-        
+
         Detects and collapses phrases (1-4 words) that repeat adjacently.
-        
+
         Args:
             text: Input text
-            
+
         Returns:
             Text with repetitive phrases collapsed
         """
@@ -299,7 +299,7 @@ class ContextPreparer:
                 phrase = tokens[i : i + plen]
                 j = i + plen
                 repeats = 1
-                
+
                 # Count consecutive repeats of this phrase
                 while j + plen <= len(tokens) and tokens[j : j + plen] == phrase:
                     repeats += 1
@@ -321,13 +321,13 @@ class ContextPreparer:
     def _normalize_whitespace(self, text: str) -> str:
         """
         Normalize whitespace in text.
-        
+
         - Collapses multiple spaces into one
         - Removes spaces before punctuation
-        
+
         Args:
             text: Input text
-            
+
         Returns:
             Normalized text
         """

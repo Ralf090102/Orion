@@ -129,7 +129,7 @@ class RerankerManager:
             for i in range(0, len(pairs), batch_size):
                 batch_pairs = pairs[i : i + batch_size]
                 batch_scores = self.model.predict(batch_pairs)
-                
+
                 # Ensure scores are floats
                 if hasattr(batch_scores, "__iter__") and not isinstance(batch_scores, str):
                     all_scores.extend([float(score) for score in batch_scores])
@@ -145,19 +145,16 @@ class RerankerManager:
                     score=float(score),
                     doc_id=doc.doc_id,
                 )
-                
+
                 # Add reranking metadata
                 if reranked_doc.metadata is not None:
                     reranked_doc.metadata["rerank_score"] = float(score)
                     reranked_doc.metadata["original_score"] = doc.score
-                
+
                 reranked_docs.append(reranked_doc)
 
             # Filter by score threshold
-            filtered_docs = [
-                doc for doc in reranked_docs
-                if doc.score >= self.reranker_config.score_threshold
-            ]
+            filtered_docs = [doc for doc in reranked_docs if doc.score >= self.reranker_config.score_threshold]
 
             # Sort by score (highest first)
             filtered_docs.sort(key=lambda x: x.score, reverse=True)
@@ -168,14 +165,11 @@ class RerankerManager:
             log_info(
                 f"Reranking complete: {len(result)} documents returned "
                 f"(filtered {len(reranked_docs) - len(filtered_docs)} below threshold {self.reranker_config.score_threshold})",
-                config=self.config
+                config=self.config,
             )
 
             if result:
-                log_debug(
-                    f"Top result score: {result[0].score:.4f}, Bottom result score: {result[-1].score:.4f}",
-                    self.config
-                )
+                log_debug(f"Top result score: {result[0].score:.4f}, Bottom result score: {result[-1].score:.4f}", self.config)
 
             return result
 

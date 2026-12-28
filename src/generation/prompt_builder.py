@@ -148,13 +148,7 @@ class PromptBuilder:
             # citation_text is the best human-readable label available --
             # it's already formatted per source type (title, "title, p. N",
             # etc.) -- so prefer it over the raw filename.
-            source = (
-                result.citation_text
-                or result.title
-                or result.normalized_source_file
-                or result.source_file
-                or "Unknown"
-            )
+            source = result.citation_text or result.title or result.normalized_source_file or result.source_file or "Unknown"
             content = result.text
             score = result.final_score
 
@@ -240,7 +234,9 @@ class PromptBuilder:
         Returns:
             PromptComponents with conversation history and optional context
         """
-        log_debug(f"Building chat prompt (history: {len(self.conversation_history)} messages, voice_mode={voice_mode})", self.config)
+        log_debug(
+            f"Building chat prompt (history: {len(self.conversation_history)} messages, voice_mode={voice_mode})", self.config
+        )
 
         # Determine if we should use RAG context
         use_rag = contexts is not None and len(contexts) > 0
@@ -253,11 +249,7 @@ class PromptBuilder:
 
             for result in contexts:
                 source = (
-                    result.citation_text
-                    or result.title
-                    or result.normalized_source_file
-                    or result.source_file
-                    or "document"
+                    result.citation_text or result.title or result.normalized_source_file or result.source_file or "document"
                 )
                 content = result.text
                 context_parts.append(f"[From: {source}]\n{content}")
@@ -313,14 +305,10 @@ class PromptBuilder:
             )
 
         # Trim history to fit token budget
-        trimmed_history = self._trim_history_to_budget(
-            system_prompt=system_prompt, context=formatted_context, query=query
-        )
+        trimmed_history = self._trim_history_to_budget(system_prompt=system_prompt, context=formatted_context, query=query)
 
         # Calculate total tokens
-        total_tokens = self._estimate_total_tokens_with_history(
-            system_prompt, formatted_context, query, trimmed_history
-        )
+        total_tokens = self._estimate_total_tokens_with_history(system_prompt, formatted_context, query, trimmed_history)
 
         log_debug(f"Chat prompt built: {total_tokens} tokens, {len(trimmed_history)} history messages", self.config)
 
@@ -510,9 +498,7 @@ class PromptBuilder:
         total += sum(msg.tokens for msg in history)
         return total
 
-    def _trim_history_to_budget(
-        self, system_prompt: str, context: str, query: str
-    ) -> List[ConversationMessage]:
+    def _trim_history_to_budget(self, system_prompt: str, context: str, query: str) -> List[ConversationMessage]:
         """
         Trim conversation history to fit within token budget.
 

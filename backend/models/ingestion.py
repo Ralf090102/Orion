@@ -420,14 +420,8 @@ class WatchdogStopRequest(BaseModel):
     class Config:
         json_schema_extra = {
             "examples": [
-                {
-                    "description": "Stop watching all paths explicitly",
-                    "value": {"path": "all"}
-                },
-                {
-                    "description": "Stop watching specific path",
-                    "value": {"path": "D:/Documents/Books"}
-                }
+                {"description": "Stop watching all paths explicitly", "value": {"path": "all"}},
+                {"description": "Stop watching specific path", "value": {"path": "D:/Documents/Books"}},
             ]
         }
 

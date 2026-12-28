@@ -56,8 +56,11 @@ class SessionManager:
     """
 
     def __init__(
-        self, persist_to_disk: bool = False, storage_dir: Optional[Path] = None,
-        session_expiry_days: int = 7, auto_cleanup: bool = True
+        self,
+        persist_to_disk: bool = False,
+        storage_dir: Optional[Path] = None,
+        session_expiry_days: int = 7,
+        auto_cleanup: bool = True,
     ):
         """
         Initialize session manager.
@@ -85,7 +88,7 @@ class SessionManager:
                 cleaned = self.cleanup_old_sessions(max_age_days=session_expiry_days)
                 if cleaned > 0:
                     logger.info(f"Auto-cleanup: removed {cleaned} expired session(s)")
-            
+
             logger.info(f"Session manager initialized with SQLite: {self.db_path}")
         else:
             logger.info("Session manager initialized (in-memory only)")
@@ -94,7 +97,7 @@ class SessionManager:
         """Initialize SQLite database schema with future-proof fields."""
         conn = sqlite3.connect(self.db_path)
         cursor = conn.cursor()
-        
+
         # Create sessions table with additional metadata columns
         cursor.execute("""
             CREATE TABLE IF NOT EXISTS sessions (
@@ -107,7 +110,7 @@ class SessionManager:
                 metadata_json TEXT
             )
         """)
-        
+
         # Create messages table with UUID, metadata, and branching support
         cursor.execute("""
             CREATE TABLE IF NOT EXISTS messages (
@@ -134,7 +137,7 @@ class SessionManager:
                 FOREIGN KEY (parent_id) REFERENCES messages(id) ON DELETE CASCADE
             )
         """)
-        
+
         # Create sources table for RAG citations
         cursor.execute("""
             CREATE TABLE IF NOT EXISTS message_sources (
@@ -147,7 +150,7 @@ class SessionManager:
                 FOREIGN KEY (message_id) REFERENCES messages(id) ON DELETE CASCADE
             )
         """)
-        
+
         # Structured per-query retrieval trace, keyed by the request's
         # correlation ID (see src/generation/trace.py, src/utilities/
         # request_context.py). A sibling table in this same DB rather than
@@ -169,32 +172,32 @@ class SessionManager:
             CREATE INDEX IF NOT EXISTS idx_messages_session
             ON messages(session_id, timestamp)
         """)
-        
+
         cursor.execute("""
             CREATE INDEX IF NOT EXISTS idx_messages_rag 
             ON messages(rag_triggered) WHERE rag_triggered = 1
         """)
-        
+
         cursor.execute("""
             CREATE INDEX IF NOT EXISTS idx_messages_parent 
             ON messages(parent_id) WHERE parent_id IS NOT NULL
         """)
-        
+
         cursor.execute("""
             CREATE INDEX IF NOT EXISTS idx_sources_message 
             ON message_sources(message_id)
         """)
-        
+
         cursor.execute("""
             CREATE INDEX IF NOT EXISTS idx_sessions_updated 
             ON sessions(updated_at DESC)
         """)
-        
+
         cursor.execute("""
             CREATE INDEX IF NOT EXISTS idx_sessions_title 
             ON sessions(title)
         """)
-        
+
         conn.commit()
         conn.close()
         logger.debug("SQLite database schema initialized (future-proof)")
@@ -222,14 +225,14 @@ class SessionManager:
             session_id = str(uuid.uuid4())
 
         now = datetime.now().isoformat()
-        
+
         # Build metadata from parameters
         session_metadata = metadata.copy() if metadata else {}
         if user:
             session_metadata["user"] = user
         if topic:
             session_metadata["topic"] = topic
-        
+
         session = ChatSession(
             session_id=session_id,
             created_at=now,
@@ -263,27 +266,27 @@ class SessionManager:
             if session:
                 self.sessions[session_id] = session  # Update cache
             return session
-        
+
         # Check cache first (fast path)
         session = self.sessions.get(session_id)
-        
+
         # If not in cache but we have persistence, try loading from DB
         if session is None and self.persist_to_disk and self.db_path:
             session = self._load_session_from_db(session_id)
             if session:
                 self.sessions[session_id] = session  # Add to cache
                 logger.debug(f"Auto-loaded session {session_id} from DB (cache miss)")
-        
+
         return session
 
     def invalidate_cache(self, session_id: str) -> None:
         """
         Remove a session from the in-memory cache.
-        
+
         Use this after external modifications to force next read to reload from DB.
         The session will be automatically reloaded on next get_session() call if
         persist_to_disk is enabled.
-        
+
         Args:
             session_id: Session identifier to invalidate
         """
@@ -294,13 +297,13 @@ class SessionManager:
     def reload_session(self, session_id: str) -> Optional[ChatSession]:
         """
         Force reload a session from database, bypassing cache.
-        
+
         This is equivalent to get_session(session_id, reload_from_db=True) but more explicit.
         Use when you need to ensure you have the latest data from disk.
-        
+
         Args:
             session_id: Session identifier
-            
+
         Returns:
             Reloaded ChatSession or None if not found
         """
@@ -309,11 +312,11 @@ class SessionManager:
     def delete_last_messages(self, session_id: str, count: int = 2) -> bool:
         """
         Delete the last N messages from a session (for retry functionality).
-        
+
         Args:
             session_id: Session identifier
             count: Number of messages to delete from the end (default 2 for user+assistant pair)
-            
+
         Returns:
             True if deleted, False if session not found or not enough messages
         """
@@ -321,26 +324,26 @@ class SessionManager:
         if not session:
             logger.warning(f"Session not found: {session_id}")
             return False
-        
+
         if len(session.messages) < count:
             logger.warning(f"Not enough messages to delete (have {len(session.messages)}, need {count})")
             return False
-        
+
         # Get the message IDs to delete
         messages_to_delete = session.messages[-count:]
         message_ids = [msg.get("id") for msg in messages_to_delete if msg.get("id")]
-        
+
         # Delete from database first
         if self.persist_to_disk and message_ids:
             try:
                 conn = sqlite3.connect(self.db_path)
                 cursor = conn.cursor()
-                
+
                 # Delete messages and their sources
                 placeholders = ",".join(["?"] * len(message_ids))
                 cursor.execute(f"DELETE FROM messages WHERE id IN ({placeholders})", message_ids)
                 cursor.execute(f"DELETE FROM message_sources WHERE message_id IN ({placeholders})", message_ids)
-                
+
                 # Update session metadata
                 cursor.execute(
                     """
@@ -349,25 +352,25 @@ class SessionManager:
                         updated_at = ?
                     WHERE session_id = ?
                     """,
-                    (count, datetime.now().isoformat(), session_id)
+                    (count, datetime.now().isoformat(), session_id),
                 )
-                
+
                 conn.commit()
                 conn.close()
-                
+
                 logger.info(f"Deleted {count} messages from session {session_id} in database")
             except Exception as e:
                 logger.error(f"Failed to delete messages from database: {e}")
                 return False
-        
+
         # Update in-memory session
         session.messages = session.messages[:-count]
         session.message_count = len(session.messages)
         session.updated_at = datetime.now()
-        
+
         # Invalidate cache to force reload on next access
         self.invalidate_cache(session_id)
-        
+
         logger.info(f"Deleted last {count} messages from session {session_id}")
         return True
 
@@ -412,10 +415,10 @@ class SessionManager:
             try:
                 conn = sqlite3.connect(self.db_path)
                 cursor = conn.cursor()
-                
+
                 cursor.execute("DELETE FROM sessions")
                 cursor.execute("DELETE FROM messages")
-                
+
                 conn.commit()
                 conn.close()
                 logger.info(f"Deleted all {count} sessions from database")
@@ -480,10 +483,7 @@ class SessionManager:
         # belt-and-suspenders) and every same-process read see one
         # consistent shape, instead of only the live first-response path
         # (which reads result.sources directly, unnormalized) working.
-        normalized_sources = [
-            {**src, "content": src.get("content") or src.get("text", "")}
-            for src in (sources or [])
-        ]
+        normalized_sources = [{**src, "content": src.get("content") or src.get("text", "")} for src in (sources or [])]
 
         message = {
             "id": message_id,
@@ -507,7 +507,7 @@ class SessionManager:
         if self.persist_to_disk:
             self._add_message_to_db(session_id, message)
             self._update_session_timestamp(session_id)
-            
+
             # Add sources if provided
             if normalized_sources:
                 self._add_message_sources_to_db(message_id, normalized_sources)
@@ -563,9 +563,7 @@ class SessionManager:
             return []
 
         return [
-            ConversationMessage(
-                role=msg["role"], content=msg["content"], tokens=msg.get("tokens", 0)
-            )
+            ConversationMessage(role=msg["role"], content=msg["content"], tokens=msg.get("tokens", 0))
             for msg in session.messages
         ]
 
@@ -604,11 +602,7 @@ class SessionManager:
             return None
 
         # Sort sessions by updated_at timestamp (most recent first)
-        sorted_sessions = sorted(
-            self.sessions.values(),
-            key=lambda s: datetime.fromisoformat(s.updated_at),
-            reverse=True
-        )
+        sorted_sessions = sorted(self.sessions.values(), key=lambda s: datetime.fromisoformat(s.updated_at), reverse=True)
 
         return sorted_sessions[0] if sorted_sessions else None
 
@@ -646,13 +640,15 @@ class SessionManager:
                 for session_id, created_at, updated_at, title, message_count, metadata_json in rows:
                     metadata = json.loads(metadata_json) if metadata_json else {}
                     metadata["title"] = title
-                    results.append({
-                        "session_id": session_id,
-                        "created_at": created_at,
-                        "updated_at": updated_at,
-                        "message_count": message_count,
-                        "metadata": metadata,
-                    })
+                    results.append(
+                        {
+                            "session_id": session_id,
+                            "created_at": created_at,
+                            "updated_at": updated_at,
+                            "message_count": message_count,
+                            "metadata": metadata,
+                        }
+                    )
                 return results
             except Exception as e:
                 logger.error(f"Failed to list sessions from database: {e}")
@@ -670,9 +666,7 @@ class SessionManager:
             for session in self.sessions.values()
         ]
 
-    def update_session_metadata(
-        self, session_id: str, metadata: dict[str, Any]
-    ) -> bool:
+    def update_session_metadata(self, session_id: str, metadata: dict[str, Any]) -> bool:
         """
         Update session metadata.
 
@@ -715,25 +709,28 @@ class SessionManager:
         try:
             conn = sqlite3.connect(self.db_path)
             cursor = conn.cursor()
-            
+
             # Extract title and last_model from metadata
             title = session.metadata.get("title", "New Chat")
             last_model = session.metadata.get("last_model")
-            
-            cursor.execute("""
+
+            cursor.execute(
+                """
                 INSERT OR REPLACE INTO sessions 
                 (session_id, created_at, updated_at, title, message_count, last_model, metadata_json)
                 VALUES (?, ?, ?, ?, ?, ?, ?)
-            """, (
-                session.session_id,
-                session.created_at,
-                session.updated_at,
-                title,
-                len(session.messages),
-                last_model,
-                json.dumps(session.metadata)
-            ))
-            
+            """,
+                (
+                    session.session_id,
+                    session.created_at,
+                    session.updated_at,
+                    title,
+                    len(session.messages),
+                    last_model,
+                    json.dumps(session.metadata),
+                ),
+            )
+
             conn.commit()
             conn.close()
             logger.debug(f"Saved session to database: {session.session_id}")
@@ -748,37 +745,43 @@ class SessionManager:
         try:
             conn = sqlite3.connect(self.db_path)
             cursor = conn.cursor()
-            
-            cursor.execute("""
+
+            cursor.execute(
+                """
                 INSERT INTO messages (
                     id, session_id, role, content, tokens, timestamp,
                     model, rag_triggered, processing_time_ms, metadata_json,
                     parent_id, is_active, version
                 )
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, (
-                message["id"],
-                session_id,
-                message["role"],
-                message["content"],
-                message.get("tokens", 0),
-                message["timestamp"],
-                message.get("model"),
-                message.get("rag_triggered", False),
-                message.get("processing_time_ms"),
-                json.dumps(message.get("metadata", {})),
-                message.get("parent_id"),
-                message.get("is_active", True),
-                message.get("version", 1)
-            ))
-            
+            """,
+                (
+                    message["id"],
+                    session_id,
+                    message["role"],
+                    message["content"],
+                    message.get("tokens", 0),
+                    message["timestamp"],
+                    message.get("model"),
+                    message.get("rag_triggered", False),
+                    message.get("processing_time_ms"),
+                    json.dumps(message.get("metadata", {})),
+                    message.get("parent_id"),
+                    message.get("is_active", True),
+                    message.get("version", 1),
+                ),
+            )
+
             # Update message count
-            cursor.execute("""
+            cursor.execute(
+                """
                 UPDATE sessions 
                 SET message_count = message_count + 1
                 WHERE session_id = ?
-            """, (session_id,))
-            
+            """,
+                (session_id,),
+            )
+
             conn.commit()
             conn.close()
         except Exception as e:
@@ -804,17 +807,20 @@ class SessionManager:
                 # result.sources) but came back with no preview text after
                 # any reload that hit this table. Accept either key so a
                 # caller using either shape still persists correctly.
-                cursor.execute("""
+                cursor.execute(
+                    """
                     INSERT INTO message_sources (message_id, citation, content, score, rank)
                     VALUES (?, ?, ?, ?, ?)
-                """, (
-                    message_id,
-                    source.get("citation", ""),
-                    source.get("content") or source.get("text", ""),
-                    source.get("score", 0.0),
-                    rank
-                ))
-            
+                """,
+                    (
+                        message_id,
+                        source.get("citation", ""),
+                        source.get("content") or source.get("text", ""),
+                        source.get("score", 0.0),
+                        rank,
+                    ),
+                )
+
             conn.commit()
             conn.close()
             logger.debug(f"Added {len(sources)} sources for message {message_id}")
@@ -829,14 +835,17 @@ class SessionManager:
         try:
             conn = sqlite3.connect(self.db_path)
             cursor = conn.cursor()
-            
+
             cursor.execute("DELETE FROM messages WHERE session_id = ?", (session_id,))
-            cursor.execute("""
+            cursor.execute(
+                """
                 UPDATE sessions 
                 SET message_count = 0
                 WHERE session_id = ?
-            """, (session_id,))
-            
+            """,
+                (session_id,),
+            )
+
             conn.commit()
             conn.close()
         except Exception as e:
@@ -850,13 +859,16 @@ class SessionManager:
         try:
             conn = sqlite3.connect(self.db_path)
             cursor = conn.cursor()
-            
-            cursor.execute("""
+
+            cursor.execute(
+                """
                 UPDATE sessions 
                 SET updated_at = ?
                 WHERE session_id = ?
-            """, (datetime.now().isoformat(), session_id))
-            
+            """,
+                (datetime.now().isoformat(), session_id),
+            )
+
             conn.commit()
             conn.close()
         except Exception as e:
@@ -883,11 +895,14 @@ class SessionManager:
 
             title = metadata.get("title", "New Chat")
 
-            cursor.execute("""
+            cursor.execute(
+                """
                 UPDATE sessions
                 SET title = ?, metadata_json = ?
                 WHERE session_id = ?
-            """, (title, json.dumps(metadata), session_id))
+            """,
+                (title, json.dumps(metadata), session_id),
+            )
 
             conn.commit()
             conn.close()
@@ -902,9 +917,9 @@ class SessionManager:
         try:
             conn = sqlite3.connect(self.db_path)
             cursor = conn.cursor()
-            
+
             cursor.execute("DELETE FROM sessions WHERE session_id = ?", (session_id,))
-            
+
             conn.commit()
             conn.close()
         except Exception as e:
@@ -918,96 +933,110 @@ class SessionManager:
         try:
             conn = sqlite3.connect(self.db_path)
             cursor = conn.cursor()
-            
+
             # Load session metadata
-            cursor.execute("""
+            cursor.execute(
+                """
                 SELECT session_id, created_at, updated_at, title, last_model, metadata_json 
                 FROM sessions
                 WHERE session_id = ?
-            """, (session_id,))
-            
+            """,
+                (session_id,),
+            )
+
             session_data = cursor.fetchone()
             if not session_data:
                 conn.close()
                 return None
-            
+
             session_id, created_at, updated_at, title, last_model, metadata_json = session_data
-            
+
             # Load messages for this session with new fields
-            cursor.execute("""
+            cursor.execute(
+                """
                 SELECT id, role, content, tokens, timestamp,
                        model, rag_triggered, processing_time_ms, metadata_json,
                        parent_id, is_active, version
                 FROM messages 
                 WHERE session_id = ?
                 ORDER BY timestamp ASC
-            """, (session_id,))
-            
+            """,
+                (session_id,),
+            )
+
             messages = []
             message_rows = cursor.fetchall()
-            
+
             for row in message_rows:
-                msg_id, role, content, tokens, timestamp, model, rag_triggered, processing_time_ms, msg_metadata_json, parent_id, is_active, version = row
-                
+                (
+                    msg_id,
+                    role,
+                    content,
+                    tokens,
+                    timestamp,
+                    model,
+                    rag_triggered,
+                    processing_time_ms,
+                    msg_metadata_json,
+                    parent_id,
+                    is_active,
+                    version,
+                ) = row
+
                 # Load sources for this message
-                cursor.execute("""
+                cursor.execute(
+                    """
                     SELECT citation, content, score, rank
                     FROM message_sources
                     WHERE message_id = ?
                     ORDER BY rank ASC
-                """, (msg_id,))
-                
+                """,
+                    (msg_id,),
+                )
+
                 # index is 1-based to match the "live" WS/REST source
                 # payloads (_add_message_sources_to_db stores rank 0-based,
                 # in insertion/relevance order) -- the frontend's ChatSource
                 # type requires a numeric index, used to link inline [N]
                 # citation markers back to this list.
                 sources = [
-                    {
-                        "index": src[3] + 1,
-                        "citation": src[0],
-                        "content": src[1],
-                        "score": src[2],
-                        "rank": src[3]
-                    }
+                    {"index": src[3] + 1, "citation": src[0], "content": src[1], "score": src[2], "rank": src[3]}
                     for src in cursor.fetchall()
                 ]
-                
-                messages.append({
-                    "id": msg_id,
-                    "role": role,
-                    "content": content,
-                    "tokens": tokens,
-                    "timestamp": timestamp,
-                    "model": model,
-                    "rag_triggered": bool(rag_triggered),
-                    "processing_time_ms": processing_time_ms,
-                    "metadata": json.loads(msg_metadata_json) if msg_metadata_json else {},
-                    "parent_id": parent_id,
-                    "is_active": bool(is_active),
-                    "version": version,
-                    "sources": sources
-                })
-            
+
+                messages.append(
+                    {
+                        "id": msg_id,
+                        "role": role,
+                        "content": content,
+                        "tokens": tokens,
+                        "timestamp": timestamp,
+                        "model": model,
+                        "rag_triggered": bool(rag_triggered),
+                        "processing_time_ms": processing_time_ms,
+                        "metadata": json.loads(msg_metadata_json) if msg_metadata_json else {},
+                        "parent_id": parent_id,
+                        "is_active": bool(is_active),
+                        "version": version,
+                        "sources": sources,
+                    }
+                )
+
             conn.close()
-            
+
             # Merge title and last_model into metadata
             metadata = json.loads(metadata_json) if metadata_json else {}
             metadata["title"] = title
             if last_model:
                 metadata["last_model"] = last_model
-            
+
             session = ChatSession(
-                session_id=session_id,
-                created_at=created_at,
-                updated_at=updated_at,
-                messages=messages,
-                metadata=metadata
+                session_id=session_id, created_at=created_at, updated_at=updated_at, messages=messages, metadata=metadata
             )
-            
+
             logger.debug(f"Loaded session {session_id} from database")
             return session
-            
+
         except Exception as e:
             logger.error(f"Failed to load session {session_id} from database: {e}")
             return None
@@ -1020,22 +1049,22 @@ class SessionManager:
         try:
             conn = sqlite3.connect(self.db_path)
             cursor = conn.cursor()
-            
+
             # Get all session IDs
             cursor.execute("SELECT session_id FROM sessions")
             session_ids = [row[0] for row in cursor.fetchall()]
-            
+
             conn.close()
-            
+
             # Use _load_session_from_db for each session (reuses logic)
             for session_id in session_ids:
                 session = self._load_session_from_db(session_id)
                 if session:
                     self.sessions[session_id] = session
-            
+
             if session_ids:
                 logger.info(f"Loaded {len(session_ids)} session(s) from database")
-                
+
         except Exception as e:
             logger.error(f"Failed to load sessions from database: {e}")
 
@@ -1063,12 +1092,15 @@ class SessionManager:
             try:
                 conn = sqlite3.connect(self.db_path)
                 cursor = conn.cursor()
-                
-                cursor.execute("""
+
+                cursor.execute(
+                    """
                     DELETE FROM sessions 
                     WHERE updated_at < ?
-                """, (cutoff_iso,))
-                
+                """,
+                    (cutoff_iso,),
+                )
+
                 conn.commit()
                 conn.close()
             except Exception as e:
@@ -1101,21 +1133,21 @@ class SessionManager:
         try:
             conn = sqlite3.connect(self.db_path)
             cursor = conn.cursor()
-            
+
             cursor.execute("SELECT COUNT(*) FROM sessions")
             total_sessions = cursor.fetchone()[0]
-            
+
             cursor.execute("SELECT COUNT(*) FROM messages")
             total_messages = cursor.fetchone()[0]
-            
+
             cursor.execute("SELECT SUM(tokens) FROM messages")
             total_tokens = cursor.fetchone()[0] or 0
-            
+
             # Database file size
             db_size_mb = self.db_path.stat().st_size / (1024 * 1024)
-            
+
             conn.close()
-            
+
             return {
                 "total_sessions": total_sessions,
                 "total_messages": total_messages,
@@ -1134,10 +1166,7 @@ _session_manager: Optional[SessionManager] = None
 
 
 def get_session_manager(
-    persist_to_disk: bool = False, 
-    storage_dir: Optional[Path] = None,
-    session_expiry_days: int = 7,
-    auto_cleanup: bool = True
+    persist_to_disk: bool = False, storage_dir: Optional[Path] = None, session_expiry_days: int = 7, auto_cleanup: bool = True
 ) -> SessionManager:
     """
     Get or create the global session manager instance.
@@ -1155,10 +1184,10 @@ def get_session_manager(
 
     if _session_manager is None:
         _session_manager = SessionManager(
-            persist_to_disk=persist_to_disk, 
+            persist_to_disk=persist_to_disk,
             storage_dir=storage_dir,
             session_expiry_days=session_expiry_days,
-            auto_cleanup=auto_cleanup
+            auto_cleanup=auto_cleanup,
         )
 
     return _session_manager

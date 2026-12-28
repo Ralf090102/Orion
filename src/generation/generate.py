@@ -53,18 +53,12 @@ class AnswerGenerator:
 
         # Initialize components
         self.retriever = OrionRetriever(config)
-        self.context_preparer = ContextPreparer(
-            similarity_threshold=config.rag.preprocessing.similarity_threshold
-        )
+        self.context_preparer = ContextPreparer(similarity_threshold=config.rag.preprocessing.similarity_threshold)
         self.prompt_builder = PromptBuilder(config)
         self.query_classifier = QueryClassifier()
-        self.llm_client = OllamaClient(
-            base_url=config.rag.llm.base_url, timeout=config.rag.llm.timeout
-        )
+        self.llm_client = OllamaClient(base_url=config.rag.llm.base_url, timeout=config.rag.llm.timeout)
 
-        logger.info(
-            f"Initialized AnswerGenerator in {self.generation_config.mode} mode"
-        )
+        logger.info(f"Initialized AnswerGenerator in {self.generation_config.mode} mode")
 
     def generate_rag_response(
         self,
@@ -104,19 +98,16 @@ class AnswerGenerator:
             GenerationResult with answer and sources
         """
         import time
-        
+
         logger.info(f"Generating RAG response for query: {query[:100]}...")
-        
+
         # Initialize timing
         timing = TimingBreakdown()
         overall_start = time.time()
 
         # Classify query type for better prompt adaptation
         classification = self.query_classifier.classify(query)
-        logger.debug(
-            f"Query classified as: {classification.query_type} "
-            f"(confidence: {classification.confidence:.2f})"
-        )
+        logger.debug(f"Query classified as: {classification.query_type} " f"(confidence: {classification.confidence:.2f})")
 
         # Retrieve relevant documents
         k = k or self.config.rag.retrieval.default_k
@@ -183,9 +174,7 @@ class AnswerGenerator:
         # Build RAG prompt with citations
         try:
             prompt_start = time.time()
-            prompt_components = self.prompt_builder.build_rag_prompt(
-                query=query, contexts=prepared_contexts
-            )
+            prompt_components = self.prompt_builder.build_rag_prompt(query=query, contexts=prepared_contexts)
             timing.prompt_building_time = time.time() - prompt_start
         except Exception as e:
             logger.error(f"Prompt building failed: {e}")
@@ -241,10 +230,10 @@ class AnswerGenerator:
 
         # Calculate total timing
         timing.total_time = time.time() - overall_start
-        
+
         # Extract citation statistics
         citations_used = self._extract_citations(answer)
-        
+
         # Build metadata
         metadata = {
             "query_type": classification.query_type,
@@ -334,7 +323,7 @@ class AnswerGenerator:
             self.generation_config.rag_trigger_mode = original_rag_mode
         else:
             should_retrieve = self.prompt_builder.should_retrieve_rag(message)
-        
+
         logger.debug(f"RAG retrieval needed: {should_retrieve} (mode={rag_mode or self.generation_config.rag_trigger_mode})")
 
         prepared_contexts = []
@@ -473,17 +462,17 @@ class AnswerGenerator:
         logger.debug("Calling LLM for chat generation" + (" [voice_mode: brief response]" if voice_mode else ""))
         try:
             llm_start = time.time()
-            
+
             # Use temperature override if provided
             llm_temperature = temperature if temperature is not None else self.config.rag.llm.temperature
-            
+
             # In voice mode, limit max_tokens for faster, more concise responses
             if voice_mode:
                 llm_max_tokens = self.config.conversation_mode.brief_response_max_tokens
                 logger.debug(f"Voice mode: limiting max_tokens to {llm_max_tokens}")
             else:
                 llm_max_tokens = self.config.rag.llm.max_tokens
-            
+
             response = self.llm_client.generate(
                 messages=messages,
                 model=self.config.rag.llm.model,
@@ -626,7 +615,7 @@ class AnswerGenerator:
             self.prompt_builder.add_to_history(role="assistant", content=answer)
 
         logger.info("Chat response generated successfully")
-        
+
         return GenerationResult(
             answer=answer,
             sources=sources,
@@ -637,9 +626,7 @@ class AnswerGenerator:
             timing=timing,
         )
 
-    def generate(
-        self, query: str, mode: str | None = None, **kwargs
-    ) -> GenerationResult:
+    def generate(self, query: str, mode: str | None = None, **kwargs) -> GenerationResult:
         """
         Generate a response using the configured or specified mode.
 
@@ -677,21 +664,21 @@ class AnswerGenerator:
     def _extract_citations(self, text: str) -> list[int]:
         """
         Extract citation numbers from text.
-        
+
         Finds all citations in format [1], [2], etc.
-        
+
         Args:
             text: Text containing citations
-            
+
         Returns:
             List of citation indices (as integers)
         """
         import re
-        
+
         # Match [1], [2], [3], etc.
-        pattern = r'\[(\d+)\]'
+        pattern = r"\[(\d+)\]"
         matches = re.findall(pattern, text)
-        
+
         # Convert to integers and deduplicate while preserving order
         seen = set()
         citations = []
@@ -700,56 +687,49 @@ class AnswerGenerator:
             if num not in seen:
                 citations.append(num)
                 seen.add(num)
-        
+
         return citations
-    
-    def _validate_citations(
-        self, answer: str, num_sources: int
-    ) -> tuple[str, list[int]]:
+
+    def _validate_citations(self, answer: str, num_sources: int) -> tuple[str, list[int]]:
         """
         Validate and clean citations in the answer.
-        
+
         Removes citations that reference non-existent sources.
-        
+
         Args:
             answer: Answer text with citations
             num_sources: Number of available sources
-            
+
         Returns:
             Tuple of (cleaned_answer, list_of_invalid_citations)
         """
         import re
-        
+
         # Extract all citations
         citations = self._extract_citations(answer)
-        
+
         # Find invalid citations (beyond available sources)
         invalid = [c for c in citations if c > num_sources or c < 1]
-        
+
         if not invalid:
             return answer, []
-        
+
         # Remove invalid citations
         cleaned = answer
         for citation_num in invalid:
             # Remove [N] where N is invalid
-            pattern = rf'\[{citation_num}\]'
-            cleaned = re.sub(pattern, '', cleaned)
-        
+            pattern = rf"\[{citation_num}\]"
+            cleaned = re.sub(pattern, "", cleaned)
+
         # Clean up any double spaces created by removal
-        cleaned = re.sub(r'\s+', ' ', cleaned)
+        cleaned = re.sub(r"\s+", " ", cleaned)
         cleaned = cleaned.strip()
-        
-        logger.warning(
-            f"Removed {len(invalid)} invalid citation(s): {invalid}. "
-            f"Only {num_sources} source(s) available."
-        )
-        
+
+        logger.warning(f"Removed {len(invalid)} invalid citation(s): {invalid}. " f"Only {num_sources} source(s) available.")
+
         return cleaned, invalid
-    
-    def _expand_citations(
-        self, answer: str, contexts: list[PreparedContext]
-    ) -> str:
+
+    def _expand_citations(self, answer: str, contexts: list[PreparedContext]) -> str:
         """
         Replace numeric citations with full citation text.
 
@@ -771,15 +751,13 @@ class AnswerGenerator:
             citation_text = ctx.citation_text or ctx.normalized_source_file or ctx.source_file or "Unknown"
 
             # Replace [N] with (citation text)
-            pattern = rf'\[{idx}\]'
-            replacement = f'({citation_text})'
+            pattern = rf"\[{idx}\]"
+            replacement = f"({citation_text})"
             expanded = re.sub(pattern, replacement, expanded)
 
         return expanded
 
-    def _post_process_answer(
-        self, answer: str, contexts: list[PreparedContext]
-    ) -> str:
+    def _post_process_answer(self, answer: str, contexts: list[PreparedContext]) -> str:
         """
         Post-process the generated answer.
 
@@ -796,15 +774,15 @@ class AnswerGenerator:
             Cleaned answer
         """
         answer = answer.strip()
-        
+
         # Validate citations if enabled
         if self.generation_config.validate_citations:
             answer, invalid_citations = self._validate_citations(answer, len(contexts))
-            
+
             # Log invalid citations in metadata if any were found
             if invalid_citations:
                 logger.debug(f"Removed invalid citations: {invalid_citations}")
-        
+
         # Expand citations if enabled
         if self.generation_config.expand_citations:
             answer = self._expand_citations(answer, contexts)

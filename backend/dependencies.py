@@ -112,17 +112,17 @@ if TYPE_CHECKING:
 def initialize_resources():
     """
     Initialize shared resources on application startup.
-    
+
     Called by FastAPI lifespan event.
     """
     global _config, _session_manager, _retriever, _generator
-    
+
     logger.info("Initializing shared resources...")
-    
+
     # 1. Load configuration
     _config = _build_config()
     logger.info(f"✓ Configuration loaded (version: {_config.version})")
-    
+
     # 2. Initialize session manager with persistence
     _session_manager = get_session_manager(
         persist_to_disk=True,
@@ -131,7 +131,7 @@ def initialize_resources():
         auto_cleanup=True,
     )
     logger.info("✓ Session manager initialized")
-    
+
     # 3. Pre-warm retriever (optional - can be lazy loaded)
     try:
         _retriever = OrionRetriever(config=_config)
@@ -139,7 +139,7 @@ def initialize_resources():
     except Exception as e:
         logger.warning(f"⚠ Retriever initialization failed (will lazy-load): {e}")
         _retriever = None
-    
+
     # 4. Pre-warm generator (optional - can be lazy loaded)
     try:
         _generator = AnswerGenerator(config=_config)
@@ -147,7 +147,7 @@ def initialize_resources():
     except Exception as e:
         logger.warning(f"⚠ Generator initialization failed (will lazy-load): {e}")
         _generator = None
-    
+
     logger.info("✅ All resources initialized")
 
 
@@ -193,19 +193,19 @@ def warm_up_retriever_background() -> None:
 def cleanup_resources():
     """
     Cleanup resources on application shutdown.
-    
+
     Called by FastAPI lifespan event.
     """
     global _config, _session_manager, _retriever, _generator
-    
+
     logger.info("Cleaning up resources...")
-    
+
     # Reset all singletons
     _config = None
     _session_manager = None
     _retriever = None
     _generator = None
-    
+
     logger.info("✅ Resources cleaned up")
 
 
@@ -249,47 +249,39 @@ def get_session_manager_dependency() -> SessionManager:
     return _session_manager
 
 
-def get_retriever_dependency(
-    config: OrionConfig = Depends(get_config_dependency)
-) -> OrionRetriever:
+def get_retriever_dependency(config: OrionConfig = Depends(get_config_dependency)) -> OrionRetriever:
     """
     Dependency: Get retriever instance.
-    
+
     Args:
         config: Configuration instance (injected)
-        
+
     Returns:
         OrionRetriever instance
-        
+
     Raises:
         HTTPException: If retriever initialization fails
     """
     global _retriever
-    _retriever = _get_or_init(
-        _retriever, lambda: OrionRetriever(config=config), "Retriever service unavailable"
-    )
+    _retriever = _get_or_init(_retriever, lambda: OrionRetriever(config=config), "Retriever service unavailable")
     return _retriever
 
 
-def get_generator_dependency(
-    config: OrionConfig = Depends(get_config_dependency)
-) -> AnswerGenerator:
+def get_generator_dependency(config: OrionConfig = Depends(get_config_dependency)) -> AnswerGenerator:
     """
     Dependency: Get answer generator instance.
-    
+
     Args:
         config: Configuration instance (injected)
-        
+
     Returns:
         AnswerGenerator instance
-        
+
     Raises:
         HTTPException: If generator initialization fails
     """
     global _generator
-    _generator = _get_or_init(
-        _generator, lambda: AnswerGenerator(config=config), "Generator service unavailable"
-    )
+    _generator = _get_or_init(_generator, lambda: AnswerGenerator(config=config), "Generator service unavailable")
     return _generator
 
 
@@ -298,34 +290,34 @@ def get_generator_dependency(
 
 # from fastapi.security import APIKeyHeader
 # import os
-# 
+#
 # API_KEY_HEADER = APIKeyHeader(name="X-API-Key", auto_error=False)
-# 
+#
 # async def verify_api_key(api_key: str = Depends(API_KEY_HEADER)):
 #     """
 #     Dependency: Verify API key for protected endpoints.
-#     
+#
 #     Set environment variable ORION_API_KEY to enable authentication.
-#     
+#
 #     Args:
 #         api_key: API key from request header
-#         
+#
 #     Raises:
 #         HTTPException: If API key invalid or missing
 #     """
 #     expected_key = os.getenv("ORION_API_KEY")
-#     
+#
 #     # If no key configured, skip authentication
 #     if not expected_key:
 #         return
-#     
+#
 #     if not api_key or api_key != expected_key:
 #         raise HTTPException(
 #             status_code=status.HTTP_401_UNAUTHORIZED,
 #             detail="Invalid or missing API key",
 #             headers={"WWW-Authenticate": "ApiKey"},
 #         )
-#     
+#
 #     return api_key
 
 
@@ -333,7 +325,7 @@ def get_generator_dependency(
 def reset_generator():
     """
     Reset generator instance (useful for config changes).
-    
+
     Call this after updating configuration to force re-initialization.
     """
     global _generator
@@ -344,7 +336,7 @@ def reset_generator():
 def reset_retriever():
     """
     Reset retriever instance (useful for config changes).
-    
+
     Call this after updating configuration to force re-initialization.
     """
     global _retriever
@@ -355,7 +347,7 @@ def reset_retriever():
 def get_database_stats() -> dict:
     """
     Get database statistics from session manager.
-    
+
     Returns:
         Dictionary with database stats
     """
@@ -366,28 +358,28 @@ def get_database_stats() -> dict:
 def get_tts_manager() -> "UnifiedTTSManager":
     """
     Dependency: Get UnifiedTTSManager instance.
-    
+
     Returns:
         UnifiedTTSManager instance
-        
+
     Raises:
         HTTPException: If TTS not enabled or initialization fails
     """
     global _tts_manager
-    
+
     if _tts_manager is None:
         config = get_config_dependency()
-        
+
         if not config.tts.enabled:
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="TTS service is disabled in configuration",
             )
-        
+
         try:
             # Lazy import to avoid dependency issues
             from src.utilities.tts.tts_manager import UnifiedTTSManager
-            
+
             _tts_manager = UnifiedTTSManager(config)
             logger.info("✓ TTS manager lazy-loaded successfully")
         except ImportError as e:
@@ -402,7 +394,7 @@ def get_tts_manager() -> "UnifiedTTSManager":
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail=f"TTS service unavailable: {str(e)}",
             )
-    
+
     return _tts_manager
 
 

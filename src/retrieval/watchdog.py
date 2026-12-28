@@ -28,7 +28,7 @@ logger = logging.getLogger(__name__)
 class DebouncedEventHandler(FileSystemEventHandler):
     """
     File system event handler with debouncing to reduce duplicate events.
-    
+
     Debouncing ensures that rapid successive events (e.g., multiple writes
     during file save) are consolidated into a single callback.
     """
@@ -60,7 +60,7 @@ class DebouncedEventHandler(FileSystemEventHandler):
         self.on_moved_callback = on_moved
         self.debounce_seconds = debounce_seconds
         self.ignore_patterns = ignore_patterns or []
-        
+
         # Debounce tracking
         self._timers: dict[str, Timer] = {}
         self._lock = Lock()
@@ -68,18 +68,18 @@ class DebouncedEventHandler(FileSystemEventHandler):
     def _should_ignore(self, path: str) -> bool:
         """Check if path matches any ignore pattern."""
         from fnmatch import fnmatch
-        
+
         path_obj = Path(path)
-        
+
         # Always ignore directories
         if path_obj.is_dir():
             return True
-        
+
         # Check against ignore patterns
         for pattern in self.ignore_patterns:
             if fnmatch(path_obj.name, pattern) or fnmatch(str(path_obj), pattern):
                 return True
-        
+
         return False
 
     def _debounced_callback(self, event_type: str, file_path: str, dest_path: Optional[str] = None) -> None:
@@ -108,7 +108,7 @@ class DebouncedEventHandler(FileSystemEventHandler):
                     del self._timers[file_path]
                 if dest_path and dest_path in self._timers:
                     del self._timers[dest_path]
-            
+
             # Execute the appropriate callback
             if event_type == "created" and self.on_created_callback:
                 self.on_created_callback(file_path)
@@ -120,10 +120,10 @@ class DebouncedEventHandler(FileSystemEventHandler):
                 self.on_moved_callback(file_path, dest_path)
 
         timer = Timer(self.debounce_seconds, execute_callback)
-        
+
         with self._lock:
             self._timers[file_path] = timer
-        
+
         timer.start()
 
     def on_created(self, event: FileSystemEvent) -> None:
@@ -157,7 +157,7 @@ class DebouncedEventHandler(FileSystemEventHandler):
 class FileWatcher:
     """
     Watches file system for changes and triggers ingestion/deletion operations.
-    
+
     Integrates with vector store to maintain knowledge base in sync with
     file system state.
     """
@@ -185,22 +185,22 @@ class FileWatcher:
         self.config = ensure_config(config)
         self.watchdog_config = self.config.watchdog
         self.vector_store = vector_store
-        
+
         # Callbacks
         self._on_file_added = on_file_added
         self._on_file_modified = on_file_modified
         self._on_file_deleted = on_file_deleted
         self._on_file_moved = on_file_moved
-        
+
         # Watchdog components
         self.observer: Optional["Observer"] = None
         self.event_handler: Optional["DebouncedEventHandler"] = None
         self.executor: Optional["ThreadPoolExecutor"] = None
-        
+
         # State tracking
         self._is_watching = False
         self._watched_paths: list[str] = []
-        
+
         # Content hash tracking to avoid redundant re-ingestion
         self._file_hashes: dict[str, str] = {}
         self._hash_lock = Lock()
@@ -208,10 +208,10 @@ class FileWatcher:
     def _compute_file_hash(self, file_path: str) -> str | None:
         """
         Compute SHA-256 hash of file content.
-        
+
         Args:
             file_path: Path to file
-            
+
         Returns:
             Hex digest of file hash, or None on error
         """
@@ -249,12 +249,12 @@ class FileWatcher:
             file_path: Path to created file
         """
         log_info(f"File created: {file_path}", config=self.config)
-        
+
         # Store hash for new file
         file_hash = self._compute_file_hash(file_path)
         if file_hash:
             self._store_hash(file_path, file_hash)
-        
+
         if self._on_file_added:
             try:
                 # Submit to executor for async processing
@@ -268,7 +268,7 @@ class FileWatcher:
     def _handle_file_modified(self, file_path: str) -> None:
         """
         Handle file modification event.
-        
+
         Uses content hashing to skip re-ingestion if file content unchanged.
 
         Args:
@@ -283,9 +283,9 @@ class FileWatcher:
                 return
             # Update stored hash
             self._store_hash(file_path, new_hash)
-        
+
         log_info(f"File modified: {file_path}", config=self.config)
-        
+
         if self._on_file_modified:
             try:
                 # Submit to executor for async processing
@@ -304,10 +304,10 @@ class FileWatcher:
             file_path: Path to deleted file
         """
         log_info(f"File deleted: {file_path}", config=self.config)
-        
+
         # Remove hash tracking for deleted file
         self._remove_hash(file_path)
-        
+
         # Use custom callback if provided, otherwise use vector store
         if self._on_file_deleted:
             try:
@@ -317,7 +317,7 @@ class FileWatcher:
                     self._on_file_deleted(file_path)
             except Exception as e:
                 log_error(f"Error processing deleted file {file_path}: {e}", config=self.config)
-        
+
         elif self.vector_store:
             try:
                 # Delete from vector store
@@ -335,26 +335,26 @@ class FileWatcher:
         if not self.vector_store:
             log_warning("No vector store available for deletion", config=self.config)
             return
-        
+
         try:
             # Get all chunks from this source file
             chunks = self.vector_store.get_chunks_by_source(file_path)
-            
+
             if not chunks:
                 log_debug(f"No chunks found for deleted file: {file_path}", self.config)
                 return
-            
+
             # Extract document IDs
             doc_ids = [chunk["id"] for chunk in chunks]
-            
+
             # Delete from vector store
             success = self.vector_store.delete_documents(doc_ids)
-            
+
             if success:
                 log_info(f"Deleted {len(doc_ids)} chunks for file: {file_path}", config=self.config)
             else:
                 log_warning(f"Failed to delete chunks for file: {file_path}", config=self.config)
-                
+
         except Exception as e:
             log_error(f"Error deleting chunks for {file_path}: {e}", config=self.config)
 
@@ -367,13 +367,13 @@ class FileWatcher:
             new_path: New file path after rename/move
         """
         log_info(f"File moved/renamed: {old_path} -> {new_path}", config=self.config)
-        
+
         # Update hash tracking: remove old path, add new path
         with self._hash_lock:
             old_hash = self._file_hashes.pop(old_path, None)
             if old_hash:
                 self._file_hashes[new_path] = old_hash
-        
+
         # Use custom callback if provided
         if self._on_file_moved:
             try:
@@ -388,7 +388,7 @@ class FileWatcher:
             try:
                 # Delete old path from vector store
                 self._delete_from_vector_store(old_path)
-                
+
                 # Trigger re-ingestion of new path
                 if self._on_file_added:
                     if self.executor:
@@ -411,14 +411,14 @@ class FileWatcher:
         if self._is_watching:
             log_warning("File watcher is already running", config=self.config)
             return False
-        
+
         # Use provided paths or fall back to config
         watch_paths = paths or self.watchdog_config.paths
-        
+
         if not watch_paths:
             log_error("No paths specified for file watching", config=self.config)
             return False
-        
+
         # Validate paths
         valid_paths = []
         for path_str in watch_paths:
@@ -430,18 +430,17 @@ class FileWatcher:
                 log_warning(f"Watch path is not a directory: {path_str}", config=self.config)
                 continue
             valid_paths.append(str(path.resolve()))
-        
+
         if not valid_paths:
             log_error("No valid paths to watch", config=self.config)
             return False
-        
+
         try:
             # Create executor for async processing
             self.executor = ThreadPoolExecutor(
-                max_workers=self.watchdog_config.max_workers,
-                thread_name_prefix="watchdog_worker"
+                max_workers=self.watchdog_config.max_workers, thread_name_prefix="watchdog_worker"
             )
-            
+
             # Create event handler with debouncing
             self.event_handler = DebouncedEventHandler(
                 on_created=self._handle_file_created,
@@ -451,25 +450,21 @@ class FileWatcher:
                 debounce_seconds=self.watchdog_config.debounce_seconds,
                 ignore_patterns=self.watchdog_config.ignore_patterns,
             )
-            
+
             # Create and start observer
             self.observer = Observer()
-            
+
             for path in valid_paths:
-                self.observer.schedule(
-                    self.event_handler,
-                    path,
-                    recursive=self.watchdog_config.recursive
-                )
+                self.observer.schedule(self.event_handler, path, recursive=self.watchdog_config.recursive)
                 log_info(f"Watching directory: {path} (recursive={self.watchdog_config.recursive})", config=self.config)
-            
+
             self.observer.start()
             self._is_watching = True
             self._watched_paths = valid_paths
-            
+
             log_info(f"File watcher started for {len(valid_paths)} directories", config=self.config)
             return True
-            
+
         except Exception as e:
             log_error(f"Failed to start file watcher: {e}", config=self.config)
             self._cleanup()
@@ -485,28 +480,28 @@ class FileWatcher:
         if not self._is_watching:
             log_warning("File watcher is not running", config=self.config)
             return False
-        
+
         try:
             log_info("Stopping file watcher...", config=self.config)
-            
+
             # Cancel pending debounced events
             if self.event_handler:
                 self.event_handler.cancel_all_timers()
-            
+
             # Stop observer
             if self.observer:
                 self.observer.stop()
                 self.observer.join(timeout=5.0)
-            
+
             # Shutdown executor
             if self.executor:
                 self.executor.shutdown(wait=True, cancel_futures=True)
-            
+
             self._cleanup()
-            
+
             log_info("File watcher stopped successfully", config=self.config)
             return True
-            
+
         except Exception as e:
             log_error(f"Error stopping file watcher: {e}", config=self.config)
             return False
@@ -581,21 +576,21 @@ def create_file_watcher(
         # Basic usage with vector store
         watcher = create_file_watcher(vector_store=store)
         watcher.start()
-        
+
         # Custom callbacks
         def handle_new_file(path):
             print(f"New file: {path}")
-        
+
         def handle_renamed_file(old_path, new_path):
             print(f"File renamed: {old_path} -> {new_path}")
-        
+
         watcher = create_file_watcher(
             on_file_added=handle_new_file,
             on_file_modified=handle_new_file,
             on_file_moved=handle_renamed_file,
         )
         watcher.start()
-        
+
         # Context manager
         with create_file_watcher(vector_store=store) as watcher:
             # Watcher is active

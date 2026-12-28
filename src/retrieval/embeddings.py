@@ -40,15 +40,13 @@ class EmbeddingCache:
     def __init__(self, cache_path: Path):
         self.cache_path = cache_path
         self.conn = sqlite3.connect(str(cache_path), check_same_thread=False)
-        self.conn.execute(
-            """
+        self.conn.execute("""
             CREATE TABLE IF NOT EXISTS embeddings (
                 key TEXT PRIMARY KEY,
                 embedding BLOB,
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )
-            """
-        )
+            """)
         self.conn.execute("CREATE INDEX IF NOT EXISTS idx_key ON embeddings(key)")
         self.conn.commit()
 
@@ -123,7 +121,7 @@ class EmbeddingManager:
                 log_warning(
                     "GPU acceleration requested but CUDA not available. "
                     "Install PyTorch with CUDA: pip install torch --index-url https://download.pytorch.org/whl/cu128",
-                    config=self.config
+                    config=self.config,
                 )
             log_info("Using CPU for embeddings", config=self.config)
 

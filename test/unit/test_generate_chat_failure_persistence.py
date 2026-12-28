@@ -63,9 +63,7 @@ class TestFailedGenerationIsPersisted:
         assert session.messages[1]["role"] == "assistant"
         assert "model requires more system memory" in session.messages[1]["content"]
 
-    def test_reopening_the_session_shows_the_failed_attempt_not_an_empty_history(
-        self, generator, session_manager
-    ):
+    def test_reopening_the_session_shows_the_failed_attempt_not_an_empty_history(self, generator, session_manager):
         """Directly exercises the "leave and come back" scenario: a fresh
         get_session() call (simulating navigating back to the conversation)
         must show the real history, not an empty one."""

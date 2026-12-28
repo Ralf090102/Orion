@@ -275,21 +275,21 @@ def generate_response(
 class OllamaClient:
     """
     Client wrapper for Ollama LLM interactions.
-    
+
     Provides a consistent interface for generating responses using Ollama models.
     """
-    
+
     def __init__(self, base_url: Optional[str] = None, timeout: Optional[int] = None):
         """
         Initialize the Ollama client.
-        
+
         Args:
             base_url: Base URL for Ollama service (currently unused, kept for compatibility)
             timeout: Request timeout in seconds
         """
         self.base_url = base_url
         self.timeout = timeout
-        
+
     def generate(
         self,
         messages: list[dict[str, str]],
@@ -302,7 +302,7 @@ class OllamaClient:
     ) -> dict:
         """
         Generate a response using the Ollama API.
-        
+
         Args:
             messages: List of message dicts with 'role' and 'content' keys
             model: Model name to use
@@ -311,10 +311,10 @@ class OllamaClient:
             max_tokens: Maximum tokens to generate
             stream: Whether to stream the response
             on_token: Optional callback function for streaming tokens
-            
+
         Returns:
             Dict with 'message' key containing response with 'content' key
-            
+
         Raises:
             Exception: If generation fails
         """
@@ -324,13 +324,13 @@ class OllamaClient:
                 "temperature": temperature,
                 "top_p": top_p,
             }
-            
+
             if max_tokens:
                 options["num_predict"] = max_tokens
-                
+
             if self.timeout:
                 options["timeout"] = self.timeout
-            
+
             # Call Ollama API with streaming if requested
             response = ollama.chat(
                 model=model,
@@ -338,21 +338,21 @@ class OllamaClient:
                 options=options,
                 stream=stream,
             )
-            
+
             # Handle streaming response
             if stream and on_token:
                 full_content = ""
                 for chunk in response:
-                    if 'message' in chunk and 'content' in chunk['message']:
-                        token = chunk['message']['content']
+                    if "message" in chunk and "content" in chunk["message"]:
+                        token = chunk["message"]["content"]
                         full_content += token
                         on_token(token)
-                
+
                 # Return final response in same format as non-streaming
                 return {"message": {"content": full_content}}
-            
+
             return response
-            
+
         except ollama.ResponseError as e:
             raise Exception(f"Ollama API error: {e}")
         except Exception as e:

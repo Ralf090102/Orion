@@ -48,19 +48,19 @@ logger = logging.getLogger(__name__)
 async def lifespan(app: FastAPI):
     """
     Application lifespan events.
-    
+
     Startup:
         - Initialize configuration
         - Load session manager
         - Warm up retriever and generator (optional)
         - Check Ollama connection
-        
+
     Shutdown:
         - Cleanup resources
         - Close database connections
     """
     logger.info("🚀 Starting Orion Backend API...")
-    
+
     try:
         # Initialize shared resources
         initialize_resources()
@@ -77,10 +77,10 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.error(f"❌ Failed to initialize resources: {e}")
         raise
-    
+
     # Application is running
     yield
-    
+
     # Shutdown: cleanup resources
     logger.info("🛑 Shutting down Orion Backend API...")
     cleanup_resources()
@@ -213,16 +213,16 @@ from backend.websockets.chat import chat_websocket_endpoint
 async def websocket_chat(websocket: WebSocket, session_id: str):
     """
     WebSocket endpoint for real-time chat.
-    
+
     Compatible with HuggingFace chat-ui and standard WebSocket clients.
-    
+
     Args:
         websocket: WebSocket connection
         session_id: Chat session identifier
-    
+
     Example usage (JavaScript):
         const ws = new WebSocket('ws://localhost:8000/ws/chat/abc123');
-        
+
         ws.onopen = () => {
             ws.send(JSON.stringify({
                 type: 'message',
@@ -230,7 +230,7 @@ async def websocket_chat(websocket: WebSocket, session_id: str):
                 data: { rag_mode: 'auto', include_sources: true }
             }));
         };
-        
+
         ws.onmessage = (event) => {
             const msg = JSON.parse(event.data);
             if (msg.type === 'token') {
@@ -242,7 +242,7 @@ async def websocket_chat(websocket: WebSocket, session_id: str):
     session_manager = get_session_manager_dependency()
     generator = get_generator_dependency(get_config_dependency())
     config = get_config_dependency()
-    
+
     await chat_websocket_endpoint(
         websocket=websocket,
         session_id=session_id,

@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field, field_validator
 # ========== SEARCH/QUERY MODELS ==========
 class QueryRequest(BaseModel):
     """Request model for semantic query (retrieval only, no LLM).
-    
+
     Separates required argument from optional settings (matches run.py query command).
     """
 
@@ -24,7 +24,7 @@ class QueryRequest(BaseModel):
         description="Search query string (required)",
         examples=["What is machine learning?"],
     )
-    
+
     # ===== OPTIONAL SETTINGS (override config defaults) =====
     k: Optional[int] = Field(
         default=None,
@@ -79,7 +79,7 @@ class SearchResult(BaseModel):
         default_factory=dict,
         description="Document metadata (source, file_name, etc.)",
     )
-    
+
     class Config:
         json_schema_extra = {
             "example": {
@@ -158,7 +158,7 @@ class TimingBreakdown(BaseModel):
 # ========== RAG ASK MODELS ==========
 class AskRequest(BaseModel):
     """Request model for RAG ask (retrieval + LLM generation).
-    
+
     Separates required argument from optional settings (matches run.py ask command).
     """
 
@@ -169,7 +169,7 @@ class AskRequest(BaseModel):
         description="Question to answer using RAG (required)",
         examples=["Explain machine learning in simple terms"],
     )
-    
+
     # ===== OPTIONAL SETTINGS (override config defaults) =====
     k: Optional[int] = Field(
         default=None,

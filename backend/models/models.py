@@ -8,7 +8,7 @@ from typing import Optional
 
 class ModelConfig(BaseModel):
     """Current LLM model configuration"""
-    
+
     model: str
     base_url: str
     temperature: float
@@ -20,13 +20,13 @@ class ModelConfig(BaseModel):
 
 class UpdateModelRequest(BaseModel):
     """Request to update the active LLM model"""
-    
+
     model: str
 
 
 class UpdateLLMConfigRequest(BaseModel):
     """Request to update LLM configuration parameters (excluding model name)"""
-    
+
     temperature: Optional[float] = Field(None, ge=0.0, le=2.0, description="Temperature for text generation (0.0-2.0)")
     top_p: Optional[float] = Field(None, ge=0.0, le=1.0, description="Top-p sampling parameter (0.0-1.0)")
     max_tokens: Optional[int] = Field(None, ge=1, description="Maximum tokens to generate (null for unlimited)")
@@ -36,7 +36,7 @@ class UpdateLLMConfigRequest(BaseModel):
 
 class OllamaModelInfo(BaseModel):
     """Information about an Ollama model"""
-    
+
     name: str
     id: str
     size: str
@@ -47,9 +47,8 @@ class OllamaModelInfo(BaseModel):
 
 class ModelsListResponse(BaseModel):
     """Response containing list of available models and current active model"""
-    
+
     status: str
     current_model: str
     total_models: int
     models: list[OllamaModelInfo]
-

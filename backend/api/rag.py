@@ -56,37 +56,35 @@ async def query_knowledge_base(
 ):
     """
     Perform semantic search on the knowledge base.
-    
+
     Separates required argument (query) from optional settings.
     Matches run.py query command pattern:
     - Required: query string
     - Optional: k, enable_reranking, similarity_threshold, verbose
-    
+
     Optional settings override config defaults when provided.
-    
+
     Args:
         request: Query request with search parameters
         retriever: Retriever instance (injected)
         config: Configuration instance (injected)
-        
+
     Returns:
         QueryResponse with search results and metadata
-        
+
     Raises:
         HTTPException: If knowledge base is empty or search fails
     """
     try:
         start_time = time.time()
-        
+
         # ===== EXTRACT REQUIRED ARGUMENT =====
         query = request.query
-        
+
         # ===== APPLY OPTIONAL SETTINGS (override config defaults) =====
         k = request.k if request.k is not None else config.rag.retrieval.default_k
         enable_reranking = (
-            request.enable_reranking
-            if request.enable_reranking is not None
-            else config.rag.retrieval.enable_reranking
+            request.enable_reranking if request.enable_reranking is not None else config.rag.retrieval.enable_reranking
         )
         similarity_threshold = request.similarity_threshold
         if similarity_threshold is None and config.rag.retrieval.enable_mmr:
@@ -95,30 +93,30 @@ async def query_knowledge_base(
             # the reranker has cut already, or fusion scores of at most 0.017.
             similarity_threshold = config.rag.retrieval.similarity_threshold
         verbose = request.verbose
-        
+
         logger.info(
             f"Query request: '{query}' (k={k}, reranking={enable_reranking}, "
             f"threshold={similarity_threshold}, verbose={verbose})"
         )
-        
+
         # Perform retrieval (matches run.py pattern)
         results, _timing = retriever.query(
             query_text=query,
             k=k,
             enable_reranking=enable_reranking,
         )
-        
+
         # Filter by similarity threshold
         original_count = len(results)
         if similarity_threshold is not None:
             results = [r for r in results if r.score >= similarity_threshold]
         filtered_count = original_count - len(results)
-        
+
         if filtered_count > 0:
             logger.info(f"Filtered {filtered_count} results below threshold {similarity_threshold}")
-        
+
         processing_time = time.time() - start_time
-        
+
         # Convert to response model
         search_results = [
             SearchResult(
@@ -128,11 +126,9 @@ async def query_knowledge_base(
             )
             for r in results
         ]
-        
-        logger.info(
-            f"Query completed: {len(search_results)} results in {processing_time:.3f}s"
-        )
-        
+
+        logger.info(f"Query completed: {len(search_results)} results in {processing_time:.3f}s")
+
         # Build response metadata
         response_metadata = {
             "k_requested": k,
@@ -143,14 +139,14 @@ async def query_knowledge_base(
             "mmr_enabled": config.rag.retrieval.enable_mmr,
             "similarity_threshold": similarity_threshold,
         }
-        
+
         # Add verbose timing if requested
         if verbose:
             response_metadata["timing"] = {
                 "total_time": processing_time,
                 "results_per_second": len(search_results) / processing_time if processing_time > 0 else 0,
             }
-        
+
         return QueryResponse(
             results=search_results,
             total_results=len(search_results),
@@ -158,7 +154,7 @@ async def query_knowledge_base(
             processing_time=processing_time,
             metadata=response_metadata,
         )
-        
+
     except ValueError as e:
         # Knowledge base empty or validation error
         logger.warning(f"Query validation error: {e}")
@@ -189,47 +185,45 @@ async def ask_question(
 ):
     """
     Answer a question using RAG pipeline.
-    
+
     Separates required argument (query) from optional settings.
     Matches run.py ask command pattern:
     - Required: query string
     - Optional: k, include_sources, temperature, max_tokens, verbose
-    
+
     When verbose=True, includes detailed timing breakdown (matches run.py --verbose flag).
-    
+
     Args:
         request: Ask request with question and parameters
         generator: Generator instance (injected)
         config: Configuration instance (injected)
-        
+
     Returns:
         AskResponse with answer, sources, and optional timing breakdown
-        
+
     Raises:
         HTTPException: If generation fails or knowledge base is empty
     """
     try:
         start_time = time.time()
-        
+
         # ===== EXTRACT REQUIRED ARGUMENT =====
         query = request.query
-        
+
         # ===== APPLY OPTIONAL SETTINGS (override config defaults) =====
         k = request.k if request.k is not None else config.rag.retrieval.default_k
         include_sources = request.include_sources
         verbose = request.verbose
-        
-        logger.info(
-            f"Ask request: '{query}' (k={k}, sources={include_sources}, verbose={verbose})"
-        )
-        
+
+        logger.info(f"Ask request: '{query}' (k={k}, sources={include_sources}, verbose={verbose})")
+
         # Build generation kwargs (matches run.py pattern)
         generation_kwargs = {}
         if request.temperature is not None:
             generation_kwargs["temperature"] = request.temperature
         if request.max_tokens is not None:
             generation_kwargs["max_tokens"] = request.max_tokens
-        
+
         # Generate RAG response (same as run.py ask command)
         result = generator.generate_rag_response(
             query=query,
@@ -237,9 +231,9 @@ async def ask_question(
             include_sources=include_sources,
             **generation_kwargs,
         )
-        
+
         processing_time = time.time() - start_time
-        
+
         # Convert sources to response model (matches run.py source handling)
         sources = []
         if include_sources and result.sources:
@@ -261,7 +255,7 @@ async def ask_question(
                 )
                 for i, src in enumerate(result.sources)
             ]
-        
+
         # Extract timing breakdown if verbose mode (matches run.py --verbose)
         timing_breakdown = None
         if verbose and result.timing:
@@ -272,12 +266,9 @@ async def ask_question(
                 llm_generation_time=result.timing.llm_generation_time,
                 total_time=result.timing.total_time,
             )
-        
-        logger.info(
-            f"Ask completed: {len(result.answer)} chars, "
-            f"{len(sources)} sources in {processing_time:.3f}s"
-        )
-        
+
+        logger.info(f"Ask completed: {len(result.answer)} chars, " f"{len(sources)} sources in {processing_time:.3f}s")
+
         return AskResponse(
             answer=result.answer,
             sources=sources,
@@ -292,7 +283,7 @@ async def ask_question(
             },
             timing=timing_breakdown,  # Only included when verbose=True
         )
-        
+
     except ValueError as e:
         logger.warning(f"Ask validation error: {e}")
         raise HTTPException(
@@ -321,29 +312,30 @@ async def ask_stream(
 ):
     """
     Stream RAG answer tokens in real-time.
-    
+
     Returns Server-Sent Events (SSE) stream with:
     - Token chunks as they're generated
     - Source citations
     - Metadata
     - Done signal
-    
+
     Delegates to AnswerGenerator.generate_rag_response(stream=True, ...) --
     the same pipeline /api/ask uses, non-streaming -- offloaded to a worker
     thread so it doesn't block the event loop.
     Separate endpoint from /api/ask due to fundamentally different response type (SSE vs JSON).
-    
+
     Args:
         request: Ask request with question and parameters
         generator: Generator instance (injected)
         config: Configuration instance (injected)
-        
+
     Returns:
         StreamingResponse with SSE events
-        
+
     Raises:
         HTTPException: If streaming fails
     """
+
     async def event_generator():
         """Generate SSE events for streaming response.
 
@@ -460,7 +452,7 @@ async def ask_stream(
                 data={},
             )
             yield f"data: {error_chunk.model_dump_json()}\n\n"
-    
+
     return StreamingResponse(
         event_generator(),
         media_type="text/event-stream",

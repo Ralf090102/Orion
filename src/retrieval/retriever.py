@@ -104,17 +104,12 @@ class OrionRetriever:
         doc_count = stats.get("document_count", 0)
 
         if doc_count == 0:
-            raise ValueError(
-                "No documents found in knowledge base. "
-                "Please run ingestion first."
-            )
+            raise ValueError("No documents found in knowledge base. " "Please run ingestion first.")
 
         log_info(f"Found {doc_count} documents in knowledge base", config=self.config)
         return doc_count
 
-    def _perform_search(
-        self, query: str, k: int, search_type: str, trace: Optional["QueryTrace"] = None
-    ) -> list[SearchResult]:
+    def _perform_search(self, query: str, k: int, search_type: str, trace: Optional["QueryTrace"] = None) -> list[SearchResult]:
         """
         Perform the initial search (semantic or hybrid).
 
@@ -146,8 +141,7 @@ class OrionRetriever:
                     for i, r in enumerate(results)
                 )
                 trace.fused.extend(
-                    {"document_id": r.document_id, "score": r.score, "search_type": r.search_type}
-                    for r in results
+                    {"document_id": r.document_id, "score": r.score, "search_type": r.search_type} for r in results
                 )
             return results
 
@@ -167,9 +161,7 @@ class OrionRetriever:
         else:
             raise ValueError(f"Unsupported search type: {search_type}. Use 'semantic' or 'hybrid'.")
 
-    def _apply_reranking(
-        self, query: str, results: list[SearchResult], k: int
-    ) -> list[SearchResult]:
+    def _apply_reranking(self, query: str, results: list[SearchResult], k: int) -> list[SearchResult]:
         """
         Apply reranking to search results.
 
@@ -187,12 +179,7 @@ class OrionRetriever:
         # Convert SearchResult objects to Document objects for reranking
         docs_to_rerank = []
         for result in results:
-            doc = Document(
-                content=result.content,
-                metadata=result.metadata,
-                score=result.score,
-                doc_id=result.document_id
-            )
+            doc = Document(content=result.content, metadata=result.metadata, score=result.score, doc_id=result.document_id)
             docs_to_rerank.append(doc)
 
         # Rerank documents
@@ -364,9 +351,7 @@ class OrionRetriever:
                 timing.reranking_time = time.time() - rerank_start
                 log_info(f"Reranking returned {len(results)} results", config=self.config)
                 if trace is not None:
-                    trace.reranked.extend(
-                        {"document_id": r.document_id, "score": r.score} for r in results
-                    )
+                    trace.reranked.extend({"document_id": r.document_id, "score": r.score} for r in results)
 
             # Apply MMR diversity if enabled
             if enable_mmr and results and len(results) > 1:
@@ -376,9 +361,7 @@ class OrionRetriever:
                 timing.mmr_time = time.time() - mmr_start
                 log_info(f"MMR returned {len(results)} diverse results", config=self.config)
                 if trace is not None:
-                    trace.mmr.extend(
-                        {"document_id": r.document_id, "score": r.score} for r in results
-                    )
+                    trace.mmr.extend({"document_id": r.document_id, "score": r.score} for r in results)
 
             log_info(f"Query completed successfully, returning {len(results)} results", config=self.config)
 

@@ -70,12 +70,10 @@ def _update_task(task_id: str, **kwargs):
                 setattr(_ingestion_tasks[task_id], key, value)
 
 
-def _background_ingestion(
-    task_id: str, path: str, clear_existing: bool, config: OrionConfig
-):
+def _background_ingestion(task_id: str, path: str, clear_existing: bool, config: OrionConfig):
     """
     Background task for document ingestion.
-    
+
     Args:
         task_id: Task identifier
         path: Path to ingest
@@ -91,20 +89,20 @@ def _background_ingestion(
             started_at=start_time,
             progress=10.0,
         )
-        
+
         logger.info(f"Starting ingestion task {task_id}: {path}")
-        
+
         # Perform ingestion
         stats = ingest_documents(
             source_path=path,
             config=config,
             clear_existing=clear_existing,
         )
-        
+
         # Calculate processing time
         end_time = datetime.now()
         processing_time = (end_time - start_time).total_seconds()
-        
+
         # Convert stats to IngestionStats model
         ingestion_stats = IngestionStats(
             total_files=stats.total_files,
@@ -115,7 +113,7 @@ def _background_ingestion(
             processing_time=processing_time,
             errors=stats.errors[:10] if stats.errors else [],  # Limit to 10 errors
         )
-        
+
         # Update task as completed
         _update_task(
             task_id,
@@ -124,12 +122,14 @@ def _background_ingestion(
             progress=100.0,
             stats=ingestion_stats,
         )
-        
+
         # Reset retriever to pick up new documents
         reset_retriever()
-        
-        logger.info(f"Completed ingestion task {task_id}: {stats.successful_files}/{stats.total_files} files in {processing_time:.2f}s")
-        
+
+        logger.info(
+            f"Completed ingestion task {task_id}: {stats.successful_files}/{stats.total_files} files in {processing_time:.2f}s"
+        )
+
     except Exception as e:
         logger.error(f"Ingestion task {task_id} failed: {e}", exc_info=True)
         _update_task(
@@ -155,17 +155,17 @@ async def ingest_sync(
 ):
     """
     Ingest documents synchronously.
-    
+
     This endpoint blocks until ingestion completes.
     For large datasets, consider using /api/ingest/async instead.
-    
+
     Args:
         request: Ingestion request with path and options
         config: Configuration instance (injected)
-        
+
     Returns:
         IngestResponse with statistics
-        
+
     Raises:
         HTTPException: If path doesn't exist or ingestion fails
     """
@@ -176,21 +176,21 @@ async def ingest_sync(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Path not found: {request.path}",
         )
-    
+
     try:
         start_time = time.time()
-        
+
         logger.info(f"Starting synchronous ingestion: {request.path}")
-        
+
         # Perform ingestion
         stats = ingest_documents(
             source_path=request.path,
             config=config,
             clear_existing=request.clear_existing,
         )
-        
+
         processing_time = time.time() - start_time
-        
+
         # Convert to response model
         ingestion_stats = IngestionStats(
             total_files=stats.total_files,
@@ -201,10 +201,10 @@ async def ingest_sync(
             processing_time=processing_time,
             errors=stats.errors[:10] if stats.errors else [],
         )
-        
+
         # Reset retriever to pick up new documents
         reset_retriever()
-        
+
         # Determine status
         if stats.failed_files == 0:
             status_str = "success"
@@ -215,16 +215,16 @@ async def ingest_sync(
         else:
             status_str = "failed"
             message = f"Ingestion failed: {stats.failed_files} file(s) failed"
-        
+
         logger.info(f"Ingestion complete: {message}")
-        
+
         return IngestResponse(
             status=status_str,
             message=message,
             stats=ingestion_stats,
             timestamp=datetime.now(),
         )
-        
+
     except Exception as e:
         logger.error(f"Synchronous ingestion failed: {e}", exc_info=True)
         raise HTTPException(
@@ -248,18 +248,18 @@ async def ingest_async(
 ):
     """
     Ingest documents asynchronously.
-    
+
     Returns immediately with a task ID. Use /api/ingest/status/{task_id}
     to check progress.
-    
+
     Args:
         request: Ingestion request with path and options
         background_tasks: FastAPI background tasks
         config: Configuration instance (injected)
-        
+
     Returns:
         IngestTaskResponse with task ID and status URL
-        
+
     Raises:
         HTTPException: If path doesn't exist
     """
@@ -270,10 +270,10 @@ async def ingest_async(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Path not found: {request.path}",
         )
-    
+
     # Create task
     task_id = _create_task(request.path)
-    
+
     # Schedule background ingestion
     background_tasks.add_task(
         _background_ingestion,
@@ -282,9 +282,9 @@ async def ingest_async(
         clear_existing=request.clear_existing,
         config=config,
     )
-    
+
     logger.info(f"Scheduled async ingestion task {task_id}: {request.path}")
-    
+
     return IngestTaskResponse(
         task_id=task_id,
         status="pending",
@@ -304,13 +304,13 @@ async def ingest_async(
 async def get_task_status(task_id: str):
     """
     Get ingestion task status.
-    
+
     Args:
         task_id: Task identifier from /api/ingest/async
-        
+
     Returns:
         IngestionTask with current status and progress
-        
+
     Raises:
         HTTPException: If task not found
     """
@@ -319,7 +319,7 @@ async def get_task_status(task_id: str):
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Task not found: {task_id}",
         )
-    
+
     return _ingestion_tasks[task_id]
 
 
@@ -333,7 +333,7 @@ async def get_task_status(task_id: str):
 async def list_tasks():
     """
     List all ingestion tasks.
-    
+
     Returns:
         List of all tasks with their status
     """
@@ -357,28 +357,28 @@ async def clear_kb(
 ):
     """
     Clear the knowledge base.
-    
+
     **Warning:** This permanently deletes all ingested documents and embeddings!
-    
+
     Args:
         request: Clear request (must have confirm=True)
         config: Configuration instance (injected)
-        
+
     Returns:
         ClearResponse with status
-        
+
     Raises:
         HTTPException: If clear operation fails
     """
     try:
         logger.warning("Clearing knowledge base...")
-        
+
         success = clear_knowledge_base(config=config)
-        
+
         if success:
             # Reset retriever to reflect empty KB
             reset_retriever()
-            
+
             logger.info("Knowledge base cleared successfully")
             return ClearResponse(
                 status="success",
@@ -390,7 +390,7 @@ async def clear_kb(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 detail="Failed to clear knowledge base",
             )
-            
+
     except Exception as e:
         logger.error(f"Failed to clear knowledge base: {e}", exc_info=True)
         raise HTTPException(
@@ -409,16 +409,16 @@ async def clear_kb(
 async def delete_task(task_id: str):
     """
     Delete a task record.
-    
+
     This only removes the task from the tracking list,
     it doesn't affect the ingested documents.
-    
+
     Args:
         task_id: Task identifier
-        
+
     Returns:
         Success message
-        
+
     Raises:
         HTTPException: If task not found
     """
@@ -427,9 +427,9 @@ async def delete_task(task_id: str):
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Task not found: {task_id}",
         )
-    
+
     del _ingestion_tasks[task_id]
-    
+
     return {
         "status": "success",
         "message": f"Task {task_id} deleted",
@@ -450,29 +450,29 @@ async def start_watchdog(
 ):
     """
     Start the file watcher for automatic ingestion.
-    
+
     The watcher monitors specified directories and automatically ingests
     new or modified files into the knowledge base.
-    
+
     Args:
         request: Watchdog start request with paths and options
         config: Configuration instance (injected)
-        
+
     Returns:
         WatchdogResponse with status and watcher info
-        
+
     Raises:
         HTTPException: If watcher is already running or start fails
     """
     global _file_watcher
-    
+
     # Check if already watching
     if _file_watcher and _file_watcher.is_watching():
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="File watcher is already running. Stop it first before starting a new one.",
         )
-    
+
     # Validate paths exist
     valid_paths = []
     for path_str in request.paths:
@@ -484,22 +484,22 @@ async def start_watchdog(
             logger.warning(f"Path is not a directory: {path_str}")
             continue
         valid_paths.append(str(path.resolve()))
-    
+
     if not valid_paths:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="No valid directories to watch. All paths must exist and be directories.",
         )
-    
+
     try:
         from src.core.ingest import DocumentIngestor
         from src.retrieval.watchdog import create_file_watcher
-        
+
         logger.info(f"Starting file watcher for {len(valid_paths)} paths")
-        
+
         # Create document ingestor
         ingestor = DocumentIngestor(config=config)
-        
+
         # Create callbacks for file events
         def handle_file_change(file_path: str):
             """Handle file addition or modification"""
@@ -514,12 +514,12 @@ async def start_watchdog(
                     logger.error(f"Watchdog ingestion failed: {file_path} - {errors}")
             except Exception as e:
                 logger.error(f"Error during watchdog ingestion: {e}", exc_info=True)
-        
+
         # Update watchdog config with request parameters
         config.watchdog.paths = valid_paths
         config.watchdog.recursive = request.recursive
         config.watchdog.debounce_seconds = request.debounce_seconds
-        
+
         # Create and start watcher
         _file_watcher = create_file_watcher(
             vector_store=ingestor.vector_store,
@@ -527,27 +527,27 @@ async def start_watchdog(
             on_file_modified=handle_file_change,
             config=config,
         )
-        
+
         success = _file_watcher.start(paths=valid_paths)
-        
+
         if not success:
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 detail="Failed to start file watcher",
             )
-        
+
         # Get watcher status
         watcher_info = _file_watcher.get_status()
         status_response = WatchdogStatusResponse(**watcher_info)
-        
+
         logger.info(f"File watcher started successfully for {len(valid_paths)} paths")
-        
+
         return WatchdogResponse(
             status="success",
             message=f"File watcher started for {len(valid_paths)} directory(ies)",
             watcher_status=status_response,
         )
-        
+
     except HTTPException:
         raise
     except Exception as e:
@@ -571,105 +571,105 @@ async def stop_watchdog(
 ):
     """
     Stop the file watcher.
-    
+
     Can stop watching all paths or just a specific path:
     - No path or path="all": Stop entire watcher
     - path="<specific_path>": Stop watching that path only
-    
+
     Args:
         request: Stop request with optional path
         config: Configuration instance (injected)
-        
+
     Returns:
         WatchdogResponse with status
-        
+
     Raises:
         HTTPException: If watcher is not running or stop fails
     """
     global _file_watcher
-    
+
     if not _file_watcher or not _file_watcher.is_watching():
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="File watcher is not running",
         )
-    
+
     try:
         stop_path = request.path
-        
+
         # Stop all paths or entire watcher
         if not stop_path or stop_path.lower() == "all":
             logger.info("Stopping file watcher for all paths")
-            
+
             success = _file_watcher.stop()
-            
+
             if not success:
                 raise HTTPException(
                     status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                     detail="Failed to stop file watcher",
                 )
-            
+
             logger.info("File watcher stopped successfully")
-            
+
             return WatchdogResponse(
                 status="success",
                 message="File watcher stopped for all paths",
                 watcher_status=None,
             )
-        
+
         # Stop watching a specific path
         else:
             # Normalize the path
             path_to_remove = str(Path(stop_path).resolve())
-            
+
             # Get current watched paths
             current_paths = _file_watcher.get_watched_paths()
-            
+
             # Check if path is being watched
             if path_to_remove not in current_paths:
                 raise HTTPException(
                     status_code=status.HTTP_404_NOT_FOUND,
                     detail=f"Path is not being watched: {stop_path}",
                 )
-            
+
             # Remove the path from watched paths
             remaining_paths = [p for p in current_paths if p != path_to_remove]
-            
+
             logger.info(f"Stopping watcher for path: {path_to_remove}")
-            
+
             # If no paths remain, stop the entire watcher
             if not remaining_paths:
                 success = _file_watcher.stop()
-                
+
                 if not success:
                     raise HTTPException(
                         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                         detail="Failed to stop file watcher",
                     )
-                
+
                 logger.info("Stopped watcher for last path - watcher fully stopped")
-                
+
                 return WatchdogResponse(
                     status="success",
                     message=f"Stopped watching {stop_path} (last path - watcher stopped)",
                     watcher_status=None,
                 )
-            
+
             # Restart watcher with remaining paths
             # Get current config
             current_status = _file_watcher.get_status()
             debounce = current_status["debounce_seconds"]
             recursive = current_status["recursive"]
-            
+
             # Stop current watcher
             _file_watcher.stop()
-            
+
             # Recreate watcher with remaining paths
             from src.core.ingest import DocumentIngestor
             from src.retrieval.watchdog import create_file_watcher
-            
+
             ingestor = DocumentIngestor(config=config)
-            
+
             def handle_file_change(file_path: str):
                 """Handle file addition or modification"""
                 logger.info(f"Ingesting file from watchdog: {file_path}")
@@ -682,12 +682,12 @@ async def stop_watchdog(
                         logger.error(f"Watchdog ingestion failed: {file_path} - {errors}")
                 except Exception as e:
                     logger.error(f"Error during watchdog ingestion: {e}", exc_info=True)
-            
+
             # Update config
             config.watchdog.paths = remaining_paths
             config.watchdog.recursive = recursive
             config.watchdog.debounce_seconds = debounce
-            
+
             # Create new watcher
             _file_watcher = create_file_watcher(
                 vector_store=ingestor.vector_store,
@@ -695,28 +695,28 @@ async def stop_watchdog(
                 on_file_modified=handle_file_change,
                 config=config,
             )
-            
+
             # Start with remaining paths
             success = _file_watcher.start(paths=remaining_paths)
-            
+
             if not success:
                 raise HTTPException(
                     status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                     detail="Failed to restart watcher with remaining paths",
                 )
-            
+
             # Get updated status
             watcher_info = _file_watcher.get_status()
             status_response = WatchdogStatusResponse(**watcher_info)
-            
+
             logger.info(f"Stopped watching {path_to_remove}, now watching {len(remaining_paths)} path(s)")
-            
+
             return WatchdogResponse(
                 status="success",
                 message=f"Stopped watching {stop_path}. Still watching {len(remaining_paths)} path(s).",
                 watcher_status=status_response,
             )
-        
+
     except HTTPException:
         raise
     except Exception as e:
@@ -737,12 +737,12 @@ async def stop_watchdog(
 async def get_watchdog_status():
     """
     Get file watcher status.
-    
+
     Returns:
         WatchdogStatusResponse with current status and configuration
     """
     global _file_watcher
-    
+
     if not _file_watcher:
         # Watcher never created
         return WatchdogStatusResponse(
@@ -754,7 +754,7 @@ async def get_watchdog_status():
             ignore_patterns=[],
             max_workers=2,
         )
-    
+
     # Get status from watcher
     watcher_info = _file_watcher.get_status()
     return WatchdogStatusResponse(**watcher_info)

@@ -13,6 +13,7 @@ Usage examples:
 Reads `pyproject.toml` and writes `requirements-<profile>.txt`, or installs
 the selected profile using pip. Can also pre-download AI models.
 """
+
 from __future__ import annotations
 import argparse
 import tomllib
@@ -57,22 +58,22 @@ def build_profile(core: List[str], extras: Dict[str, List[str]], profile: str) -
 def download_whisper_model(model_size: str = "base") -> bool:
     """
     Download Whisper model to avoid runtime crashes on first use.
-    
+
     Args:
         model_size: Model size to download (tiny, base, small, medium, large)
-    
+
     Returns:
         True if successful, False otherwise
     """
     try:
         print(f"\n📥 Downloading Whisper model: {model_size}")
         print("This may take a few moments on first run...")
-        
+
         from faster_whisper import WhisperModel
-        
+
         # Get cache directory from environment or use default
         cache_dir = os.getenv("WHISPER_MODEL_CACHE_DIR", str(Path.home() / ".cache" / "whisper"))
-        
+
         # Load model (this will download it if not cached)
         print(f"Cache directory: {cache_dir}")
         model = WhisperModel(
@@ -81,15 +82,15 @@ def download_whisper_model(model_size: str = "base") -> bool:
             compute_type="int8",
             download_root=cache_dir,
         )
-        
+
         print(f"✅ Whisper model '{model_size}' downloaded successfully!")
         print(f"   Location: {cache_dir}")
-        
+
         # Cleanup
         del model
-        
+
         return True
-        
+
     except ImportError:
         print("❌ faster-whisper not installed. Please install it first:")
         print("   pip install faster-whisper")
@@ -97,13 +98,15 @@ def download_whisper_model(model_size: str = "base") -> bool:
     except Exception as e:
         print(f"❌ Failed to download Whisper model: {e}")
         return False
+
+
 def download_all_models(whisper_size: str = "base") -> int:
     """
     Download all required models for Orion.
-    
+
     Args:
         whisper_size: Size of Whisper model to download
-    
+
     Returns:
         0 if successful, 1 otherwise
     """
@@ -112,13 +115,13 @@ def download_all_models(whisper_size: str = "base") -> int:
     print("=" * 60)
     print("\nThis will download AI models to your local cache.")
     print("Models are stored in ~/.cache/ and reused across sessions.\n")
-    
+
     success = True
-    
+
     # Download Whisper model
     if not download_whisper_model(whisper_size):
         success = False
-    
+
     print("\n" + "=" * 60)
     if success:
         print("✅ All models downloaded successfully!")
@@ -127,7 +130,7 @@ def download_all_models(whisper_size: str = "base") -> int:
         print("⚠️  Some models failed to download.")
         print("They will be downloaded automatically on first use.")
     print("=" * 60)
-    
+
     return 0 if success else 1
 
 
@@ -182,14 +185,14 @@ def main(argv: List[str] | None = None) -> int:
         cmd = [sys.executable, "-m", "pip", "install"] + profile_pkgs
         print("Running:", " ".join(cmd))
         res = subprocess.run(cmd)
-        
+
         # Optionally download models after successful install
         if res.returncode == 0:
             print("\n" + "=" * 60)
             resp = input("Download AI models now? (Recommended) [Y/n]: ")
             if resp.strip().lower() not in ("n", "no"):
                 download_all_models(args.whisper_size)
-        
+
         return res.returncode
 
     # Show info only (when --no-install is used)

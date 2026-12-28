@@ -236,7 +236,7 @@ class SpeechHealthResponse(BaseModel):
 # ========== TTS VOICE MODELS ==========
 class VoiceInfo(BaseModel):
     """Information about a TTS voice."""
-    
+
     voice_id: str = Field(..., description="Unique voice identifier")
     name: str = Field(..., description="Human-readable voice name")
     language: str = Field(..., description="Language code (e.g., 'en_US')")
@@ -265,7 +265,7 @@ class VoiceInfo(BaseModel):
 
 class VoiceListResponse(BaseModel):
     """Response model for voice listing."""
-    
+
     status: str = Field(..., description="Operation status")
     voices: list[VoiceInfo] = Field(..., description="List of available voices")
     count: int = Field(..., description="Total number of voices")
@@ -294,7 +294,7 @@ class VoiceListResponse(BaseModel):
 
 class TTSVoiceUpdate(BaseModel):
     """Request model for updating TTS default voice."""
-    
+
     voice_id: str = Field(..., description="Voice ID to set as default")
 
     class Config:
@@ -307,7 +307,7 @@ class TTSVoiceUpdate(BaseModel):
 
 class TTSConfigUpdate(BaseModel):
     """Request model for updating TTS configuration (excluding voice)."""
-    
+
     audio_format: Optional[str] = Field(
         default=None,
         description="Audio format: wav, mp3",
@@ -336,7 +336,7 @@ class TTSConfigUpdate(BaseModel):
 
 class TTSConfigResponse(BaseModel):
     """Response model for TTS configuration."""
-    
+
     status: str = Field(..., description="Operation status")
     message: str = Field(..., description="Status message")
     config: dict = Field(..., description="Current TTS configuration")
@@ -360,7 +360,7 @@ class TTSConfigResponse(BaseModel):
 
 class TTSPreviewRequest(BaseModel):
     """Request model for voice preview."""
-    
+
     voice_id: str = Field(..., description="Voice ID to preview")
     text: Optional[str] = Field(
         default="Hello, this is a voice preview.",
@@ -380,7 +380,7 @@ class TTSPreviewRequest(BaseModel):
 # ========== QWEN3-TTS VOICE CLONING MODELS ==========
 class VoiceCloneRequest(BaseModel):
     """Request model for creating a cloned voice."""
-    
+
     voice_name: str = Field(
         ...,
         description="Unique name for this cloned voice",
@@ -404,7 +404,7 @@ class VoiceCloneRequest(BaseModel):
 
 class VoiceCloneResponse(BaseModel):
     """Response model for voice cloning operation."""
-    
+
     status: str = Field(..., description="Operation status")
     message: str = Field(..., description="Status message")
     voice_id: str = Field(..., description="Created voice ID")
@@ -425,7 +425,7 @@ class VoiceCloneResponse(BaseModel):
 
 class ClonedVoiceInfo(BaseModel):
     """Information about a cloned voice."""
-    
+
     voice_id: str = Field(..., description="Voice identifier")
     duration: float = Field(..., description="Reference audio duration")
     sample_rate: int = Field(..., description="Sample rate")
@@ -446,7 +446,7 @@ class ClonedVoiceInfo(BaseModel):
 
 class ClonedVoicesListResponse(BaseModel):
     """Response model for listing cloned voices."""
-    
+
     status: str = Field(..., description="Operation status")
     voices: list[ClonedVoiceInfo] = Field(..., description="List of cloned voices")
     count: int = Field(..., description="Total count")
@@ -471,7 +471,7 @@ class ClonedVoicesListResponse(BaseModel):
 
 class TTSAsyncRequest(BaseModel):
     """Request model for async TTS synthesis (Qwen3)."""
-    
+
     text: str = Field(
         ...,
         description="Text to synthesize",
@@ -506,7 +506,7 @@ class TTSAsyncRequest(BaseModel):
 
 class TTSTaskResponse(BaseModel):
     """Response model for async TTS task creation."""
-    
+
     status: str = Field(..., description="Operation status")
     task_id: str = Field(..., description="Task ID for polling")
     message: str = Field(..., description="Status message")
@@ -523,7 +523,7 @@ class TTSTaskResponse(BaseModel):
 
 class TTSTaskStatus(BaseModel):
     """Response model for TTS task status."""
-    
+
     task_id: str = Field(..., description="Task ID")
     status: str = Field(..., description="Task status: pending, running, completed, failed, cancelled")
     progress: float = Field(..., description="Progress percentage (0-100)")
@@ -547,7 +547,7 @@ class TTSTaskStatus(BaseModel):
 # ========== TTS ENGINE SELECTION MODELS ==========
 class EngineSelectRequest(BaseModel):
     """Request model for switching TTS engine."""
-    
+
     engine: str = Field(
         ...,
         description="TTS engine to activate: piper or qwen3",
@@ -564,7 +564,7 @@ class EngineSelectRequest(BaseModel):
 
 class EngineSelectResponse(BaseModel):
     """Response model for engine switch operation."""
-    
+
     status: str = Field(..., description="Operation status")
     message: str = Field(..., description="Status message")
     active_engine: str = Field(..., description="Currently active TTS engine")
@@ -583,13 +583,13 @@ class EngineSelectResponse(BaseModel):
 
 class ActiveVoiceRequest(BaseModel):
     """Request model for setting the active Qwen3 voice."""
-    
+
     voice_id: Optional[str] = Field(None, description="Voice ID to set as active, or null to clear")
 
 
 class ActiveVoiceResponse(BaseModel):
     """Response model for active voice operations."""
-    
+
     status: str = Field(..., description="Operation status")
     active_voice: Optional[str] = Field(None, description="Currently active Qwen3 voice ID")
     engine: str = Field(..., description="Currently active TTS engine")
@@ -609,7 +609,7 @@ class ActiveVoiceResponse(BaseModel):
 # ========== QWEN3 CONFIGURATION MODELS ==========
 class Qwen3ConfigUpdate(BaseModel):
     """Request model for updating Qwen3-TTS configuration."""
-    
+
     chunk_size: Optional[int] = Field(
         default=None,
         ge=50,
@@ -639,7 +639,7 @@ class Qwen3ConfigUpdate(BaseModel):
 
 class Qwen3ConfigResponse(BaseModel):
     """Response model for Qwen3-TTS configuration."""
-    
+
     status: str = Field(..., description="Operation status")
     message: str = Field(..., description="Status message")
     config: dict = Field(..., description="Current Qwen3 configuration")
@@ -664,7 +664,7 @@ class Qwen3ConfigResponse(BaseModel):
 # ========== QWEN3-TTS VOICE GENERATION MODELS (VoiceDesign) ==========
 class VoiceGenerateRequest(BaseModel):
     """Request model for generating speech with a designed voice."""
-    
+
     text: str = Field(
         ...,
         description="Text to synthesize",
@@ -701,7 +701,7 @@ class VoiceGenerateRequest(BaseModel):
 
 class VoiceGenerateResponse(BaseModel):
     """Response model for voice generation synthesis."""
-    
+
     status: str = Field(..., description="Operation status")
     audio_base64: str = Field(..., description="Base64-encoded audio data")
     sample_rate: int = Field(..., description="Audio sample rate in Hz")
@@ -720,7 +720,7 @@ class VoiceGenerateResponse(BaseModel):
 
 class DesignAndSaveRequest(BaseModel):
     """Request model for designing and saving a voice as cloneable."""
-    
+
     voice_id: str = Field(
         ...,
         description="Unique identifier for the new voice",
@@ -757,7 +757,7 @@ class DesignAndSaveRequest(BaseModel):
 
 class DesignAndSaveResponse(BaseModel):
     """Response model for design-and-save voice operation."""
-    
+
     status: str = Field(..., description="Operation status")
     message: str = Field(..., description="Status message")
     voice_id: str = Field(..., description="Created voice ID")
@@ -782,7 +782,7 @@ class DesignAndSaveResponse(BaseModel):
 
 class SupportedLanguagesResponse(BaseModel):
     """Response model for listing supported TTS languages."""
-    
+
     status: str = Field(..., description="Operation status")
     languages: list[str] = Field(..., description="List of supported language names")
     count: int = Field(..., description="Total number of languages")
@@ -791,7 +791,19 @@ class SupportedLanguagesResponse(BaseModel):
         json_schema_extra = {
             "example": {
                 "status": "success",
-                "languages": ["auto", "chinese", "english", "french", "german", "italian", "japanese", "korean", "portuguese", "russian", "spanish"],
+                "languages": [
+                    "auto",
+                    "chinese",
+                    "english",
+                    "french",
+                    "german",
+                    "italian",
+                    "japanese",
+                    "korean",
+                    "portuguese",
+                    "russian",
+                    "spanish",
+                ],
                 "count": 11,
             }
         }

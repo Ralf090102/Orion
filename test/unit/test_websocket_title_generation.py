@@ -43,9 +43,7 @@ def handler(session_manager):
 @pytest.mark.unit
 @pytest.mark.asyncio
 class TestTitleGenerationSurvivesEarlierFailedAttempts:
-    async def test_title_still_generates_after_a_failed_attempt_left_4_messages(
-        self, handler, session_manager
-    ):
+    async def test_title_still_generates_after_a_failed_attempt_left_4_messages(self, handler, session_manager):
         session_id = session_manager.create_session()
         handler.session_id = session_id
 

@@ -5,6 +5,7 @@ from dataclasses import dataclass
 @dataclass
 class QueryClassification:
     """Classification result for a user query."""
+
     query_type: str
     confidence: float = 0.0
 
@@ -12,7 +13,7 @@ class QueryClassification:
 class QueryClassifier:
     """
     Classifies user queries into different types for appropriate handling.
-    
+
     Query Types:
         - Factual: Questions seeking specific facts or definitions
         - Analytical: Questions requiring deeper analysis or explanation
@@ -20,7 +21,7 @@ class QueryClassifier:
         - Comparative: Questions comparing two or more things
         - Exploratory: Questions seeking general overview or discussion
     """
-    
+
     QUERY_TYPE_KEYWORDS = {
         "Factual": [
             r"\b(what|who|where|when|which|define|meaning)\b",
@@ -51,17 +52,17 @@ class QueryClassifier:
     def __init__(self):
         """Initialize the query classifier with compiled regex patterns."""
         self.type_patterns = {
-            qtype: [re.compile(pattern, re.IGNORECASE) for pattern in patterns] 
+            qtype: [re.compile(pattern, re.IGNORECASE) for pattern in patterns]
             for qtype, patterns in self.QUERY_TYPE_KEYWORDS.items()
         }
 
     def classify_query_type(self, query: str) -> tuple[str, float]:
         """
         Classify the type of query based on keywords and patterns.
-        
+
         Args:
             query: The user's query string
-            
+
         Returns:
             Tuple of (query_type, confidence_score)
         """
@@ -94,10 +95,7 @@ class QueryClassifier:
 
         # Select best type with priority ordering
         priority_order = ["Analytical", "Procedural", "Comparative", "Exploratory", "Factual"]
-        best_type = sorted(
-            scores.items(), 
-            key=lambda kv: (-kv[1], priority_order.index(kv[0]))
-        )[0][0]
+        best_type = sorted(scores.items(), key=lambda kv: (-kv[1], priority_order.index(kv[0])))[0][0]
 
         # Calculate confidence
         total_matches = sum(scores.values())
@@ -108,10 +106,10 @@ class QueryClassifier:
     def classify(self, query: str) -> QueryClassification:
         """
         Classify a user query.
-        
+
         Args:
             query: The user's query string
-            
+
         Returns:
             QueryClassification with type and confidence
         """

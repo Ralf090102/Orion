@@ -219,10 +219,10 @@ class CSVLoader:
 
 class PPTXLoader:
     """Custom PowerPoint loader using python-pptx"""
-    
+
     def __init__(self, file_path: str):
         self.file_path = file_path
-    
+
     def load(self) -> list[Document]:
         """Load PPTX file and extract text from slides"""
         try:
@@ -231,26 +231,22 @@ class PPTXLoader:
 
             prs = Presentation(self.file_path)
             all_text = []
-            
+
             for slide_num, slide in enumerate(prs.slides, 1):
                 slide_text = []
                 for shape in slide.shapes:
                     if hasattr(shape, "text") and shape.text:
                         slide_text.append(shape.text)
-                
+
                 if slide_text:
                     all_text.append(f"=== Slide {slide_num} ===\n" + "\n".join(slide_text))
-            
+
             text = "\n\n".join(all_text)
-            
+
             return [
                 Document(
                     page_content=text,
-                    metadata={
-                        "source": self.file_path,
-                        "extraction_method": "python-pptx",
-                        "slide_count": len(prs.slides)
-                    },
+                    metadata={"source": self.file_path, "extraction_method": "python-pptx", "slide_count": len(prs.slides)},
                 )
             ]
         except ImportError:
@@ -262,10 +258,10 @@ class PPTXLoader:
 
 class XLSXLoader:
     """Custom Excel loader using openpyxl"""
-    
+
     def __init__(self, file_path: str):
         self.file_path = file_path
-    
+
     def load(self) -> list[Document]:
         """Load XLSX file and extract data from sheets"""
         try:
@@ -274,30 +270,26 @@ class XLSXLoader:
 
             wb = load_workbook(self.file_path, data_only=True)
             all_text = []
-            
+
             for sheet_name in wb.sheetnames:
                 sheet = wb[sheet_name]
                 sheet_text = [f"=== Sheet: {sheet_name} ==="]
-                
+
                 for row in sheet.iter_rows(values_only=True):
                     # Filter out None values and convert to strings
                     row_data = [str(cell) for cell in row if cell is not None]
                     if row_data:
                         sheet_text.append(", ".join(row_data))
-                
+
                 if len(sheet_text) > 1:  # More than just the header
                     all_text.append("\n".join(sheet_text))
-            
+
             text = "\n\n".join(all_text)
-            
+
             return [
                 Document(
                     page_content=text,
-                    metadata={
-                        "source": self.file_path,
-                        "extraction_method": "openpyxl",
-                        "sheet_count": len(wb.sheetnames)
-                    },
+                    metadata={"source": self.file_path, "extraction_method": "openpyxl", "sheet_count": len(wb.sheetnames)},
                 )
             ]
         except ImportError:
@@ -309,10 +301,10 @@ class XLSXLoader:
 
 class RTFLoader:
     """Custom RTF loader using striprtf"""
-    
+
     def __init__(self, file_path: str):
         self.file_path = file_path
-    
+
     def load(self) -> list[Document]:
         """Load RTF file"""
         try:
@@ -321,9 +313,9 @@ class RTFLoader:
 
             with open(self.file_path, "r", encoding="utf-8", errors="ignore") as f:
                 rtf_content = f.read()
-            
+
             text = rtf_to_text(rtf_content)
-            
+
             return [
                 Document(
                     page_content=text,
@@ -382,6 +374,7 @@ SUPPORTED_EXTENSIONS = {
     ".conf": "Config File",
     ".toml": "TOML Config",
 }
+
 
 @lru_cache(maxsize=1)
 def _document_loaders() -> dict[str, Any]:
@@ -541,7 +534,7 @@ class DocumentProcessor:
         try:
             loader = loader_class(str(file_path))
             documents = loader.load()
-            
+
             file_hash = self.get_file_hash(file_path)
 
             # Enrich metadata
@@ -1052,14 +1045,14 @@ class DocumentIngestor:
                 for future in as_completed(futures):
                     file = futures[future]
                     completed_count += 1
-                    
+
                     # Call progress callback if provided
                     if progress_callback:
                         try:
                             progress_callback(completed_count, len(files), str(file))
                         except Exception as cb_err:
                             log_warning(f"Progress callback error: {cb_err}", self.config)
-                    
+
                     try:
                         success, metadata, errors = future.result()
 
@@ -1174,10 +1167,10 @@ def ingest_documents(
     Example:
         # Ingest a single file
         stats = ingest_documents("path/to/document.pdf")
-        
+
         # Ingest entire directory
         stats = ingest_documents("path/to/knowledge_base")
-        
+
         # Clear and re-ingest
         stats = ingest_documents("path/to/kb", clear_existing=True)
     """
@@ -1232,7 +1225,7 @@ def ingest_with_watchdog(
     Example:
         # Start watching and auto-ingesting
         ingestor, watcher = ingest_with_watchdog(["/path/to/kb"])
-        
+
         # Watcher automatically ingests new/modified files
         # Stop watching
         watcher.stop()

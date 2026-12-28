@@ -140,6 +140,7 @@ class SemanticSearcher:
                     else:
                         # Fallback for other metrics (L2, IP): use exponential decay
                         import math
+
                         similarity_score = math.exp(-distance)
 
                     # Apply threshold filter
@@ -202,34 +203,32 @@ class KeywordSearcher:
     def ensure_synced(self) -> bool:
         """
         Ensure keyword index is synced with vector store.
-        
+
         Returns:
             True if synced successfully, False otherwise
         """
         if self._is_synced and not self._needs_rebuild:
             return True
-            
+
         if self.vector_store is None:
             log_warning("No vector store connected to keyword searcher", config=self.config)
             return False
-            
+
         try:
             # Apply any pending changes first
             self._apply_pending_changes()
-            
+
             # If we still need a full rebuild (first sync or too many changes)
             if self.bm25 is None or self._needs_rebuild:
                 # Get all documents from vector store
                 if self.vector_store.collection is None:
                     self.vector_store._get_or_create_collection()
-                    
+
                 all_data = self.vector_store.collection.get(include=["documents", "metadatas"])
-                
+
                 if all_data.get("ids") and all_data["ids"]:
                     self.index_documents(
-                        documents=all_data["documents"],
-                        document_ids=all_data["ids"],
-                        metadatas=all_data["metadatas"]
+                        documents=all_data["documents"], document_ids=all_data["ids"], metadatas=all_data["metadatas"]
                     )
                     self._is_synced = True
                     self._needs_rebuild = False
@@ -238,22 +237,22 @@ class KeywordSearcher:
                 else:
                     log_info("Vector store is empty, keyword index not populated", config=self.config)
                     return False
-                
+
         except Exception as e:
             log_warning(f"Failed to sync keyword index: {e}", config=self.config)
             return False
-        
+
         return True
 
     def invalidate_sync(self) -> None:
         """Mark keyword index as out of sync (call after vector store updates)."""
         self._is_synced = False
-        
+
     def add_document(self, doc_id: str, document: str, metadata: dict[str, Any]) -> None:
         """
         Incrementally add a document to the index.
         Defers rebuild until next search for efficiency.
-        
+
         Args:
             doc_id: Document ID
             document: Document text
@@ -268,7 +267,7 @@ class KeywordSearcher:
         """
         Incrementally remove a document from the index.
         Defers rebuild until next search for efficiency.
-        
+
         Args:
             doc_id: Document ID to remove
         """
@@ -288,7 +287,7 @@ class KeywordSearcher:
             for i, doc_id in enumerate(self.document_ids):
                 if doc_id in self._pending_removals:
                     removal_indices.add(i)
-            
+
             if removal_indices:
                 # Remove in reverse order to maintain indices
                 for i in sorted(removal_indices, reverse=True):
@@ -297,7 +296,7 @@ class KeywordSearcher:
                     self.document_metadata.pop(i)
                 self._needs_rebuild = True
                 log_debug(f"Removed {len(removal_indices)} documents from keyword index", self.config)
-            
+
             self._pending_removals.clear()
 
         # Handle additions
@@ -318,7 +317,7 @@ class KeywordSearcher:
             self.bm25 = BM25Okapi(tokenized_docs)
             self._needs_rebuild = False
             log_debug(f"Rebuilt BM25 index with {len(self.documents)} documents", self.config)
-        
+
     def index_documents(self, documents: list[str], document_ids: list[str], metadatas: list[dict[str, Any]]) -> None:
         """
         Index documents for keyword search (full rebuild).
@@ -336,7 +335,7 @@ class KeywordSearcher:
             self.documents = list(documents)
             self.document_ids = list(document_ids)
             self.document_metadata = list(metadatas)
-            
+
             # Clear any pending incremental changes since we're doing a full rebuild
             self._pending_additions.clear()
             self._pending_removals.clear()
@@ -396,10 +395,10 @@ class KeywordSearcher:
         # Auto-sync if needed
         if self.bm25 is None:
             self.ensure_synced()
-        
+
         # Apply any pending incremental changes before searching
         self._apply_pending_changes()
-            
+
         if not query.strip() or self.bm25 is None:
             log_warning("Empty query or BM25 not initialized", config=self.config)
             return []
@@ -511,7 +510,7 @@ class HybridSearcher:
         try:
             # Use mmr_fetch_k from config (default 20) to fetch more candidates
             fetch_k = max(k, self.config.rag.retrieval.mmr_fetch_k)
-            
+
             semantic_results = self.semantic_searcher.search(query=query, k=fetch_k, metadata_filter=metadata_filter)
 
             keyword_results = self.keyword_searcher.search(query=query, k=fetch_k, metadata_filter=metadata_filter)
@@ -546,13 +545,12 @@ class HybridSearcher:
 
             if trace is not None:
                 trace.fused.extend(
-                    {"document_id": r.document_id, "score": r.score, "search_type": r.search_type}
-                    for r in final_results
+                    {"document_id": r.document_id, "score": r.score, "search_type": r.search_type} for r in final_results
                 )
 
             log_debug(
                 f"Hybrid search ({fusion_method}) combined {len(semantic_results)} semantic + {len(keyword_results)} keyword results",
-                self.config
+                self.config,
             )
             return final_results
 
@@ -570,7 +568,7 @@ class HybridSearcher:
     ) -> list[SearchResult]:
         """
         Fuse results using Reciprocal Rank Fusion (RRF).
-        
+
         RRF is more robust than weighted score combination because:
         - No score normalization needed
         - Handles different score scales naturally
@@ -589,12 +587,12 @@ class HybridSearcher:
         """
         # Build document ID to result mapping with RRF scores
         combined_docs = {}
-        
+
         # Process semantic results
         for rank, result in enumerate(semantic_results, start=1):
             doc_id = result.document_id
             rrf_score = semantic_weight / (k + rank)
-            
+
             combined_docs[doc_id] = {
                 "document_id": doc_id,
                 "content": result.content,
@@ -603,12 +601,12 @@ class HybridSearcher:
                 "semantic_rank": rank,
                 "keyword_rank": None,
             }
-        
+
         # Process keyword results
         for rank, result in enumerate(keyword_results, start=1):
             doc_id = result.document_id
             rrf_score = keyword_weight / (k + rank)
-            
+
             if doc_id in combined_docs:
                 # Document appears in both - add RRF scores
                 combined_docs[doc_id]["rrf_score"] += rrf_score
@@ -622,7 +620,7 @@ class HybridSearcher:
                     "semantic_rank": None,
                     "keyword_rank": rank,
                 }
-        
+
         # Create fused results
         fused_results = []
         for doc_data in combined_docs.values():
@@ -634,12 +632,12 @@ class HybridSearcher:
                 search_type="hybrid-rrf",
             )
             fused_results.append(search_result)
-        
+
         # Sort by RRF score (highest first)
         fused_results.sort(key=lambda x: x.score, reverse=True)
-        
+
         return fused_results
-    
+
     def _weighted_score_fusion(
         self,
         semantic_results: list[SearchResult],
@@ -649,7 +647,7 @@ class HybridSearcher:
     ) -> list[SearchResult]:
         """
         Fuse semantic and keyword results using weighted score combination.
-        
+
         Note: RRF (_reciprocal_rank_fusion) is generally preferred over this method.
 
         Args:
@@ -937,7 +935,9 @@ def create_semantic_searcher(
     return SemanticSearcher(embedding_manager, vector_store, config)
 
 
-def create_keyword_searcher(vector_store: Optional["ChromaVectorStore"] = None, config: Optional["OrionConfig"] = None) -> KeywordSearcher:
+def create_keyword_searcher(
+    vector_store: Optional["ChromaVectorStore"] = None, config: Optional["OrionConfig"] = None
+) -> KeywordSearcher:
     """Factory function for KeywordSearcher with optional vector store for auto-sync."""
     return KeywordSearcher(vector_store, config)
 

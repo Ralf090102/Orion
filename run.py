@@ -110,7 +110,8 @@ def print_config_summary():
     table.add_row("GPU Enabled", "✓" if config.gpu.enabled else "✗")
 
     console.print(table)
-    
+
+
 # ========== SOURCES COMMAND ==========
 @app.command()
 def sources(
@@ -156,14 +157,18 @@ def sources(
                 total_files = len(sources)
                 total_chunks = sum(s.get("chunk_count", 0) for s in sources)
 
-                table = Table(title=f"Knowledge Base Sources ({total_files} files)", show_header=True, header_style="bold magenta")
+                table = Table(
+                    title=f"Knowledge Base Sources ({total_files} files)", show_header=True, header_style="bold magenta"
+                )
                 table.add_column("Source File", style="cyan")
                 table.add_column("File Name", style="white")
                 table.add_column("Type", style="green")
                 table.add_column("Chunks", style="green", justify="right")
 
                 for s in sorted(sources, key=lambda x: x.get("file_name", "")):
-                    table.add_row(s.get("source_file", ""), s.get("file_name", ""), s.get("file_type", ""), str(s.get("chunk_count", 0)))
+                    table.add_row(
+                        s.get("source_file", ""), s.get("file_name", ""), s.get("file_type", ""), str(s.get("chunk_count", 0))
+                    )
 
                 console.print(table)
                 log_success(f"Total: {total_files} source files, {total_chunks} chunks", config=config)
@@ -275,6 +280,7 @@ def ingest(
             console.print(f"\n❌ Ingestion failed: {e}", style="bold red")
             raise typer.Exit(1)
 
+
 # ========== QUERY COMMAND ==========
 @app.command()
 def query(
@@ -370,7 +376,7 @@ def ask(
     """
     Ask a question and get an AI-generated answer with citations (RAG mode).
 
-    This uses the full RAG pipeline: retrieval → context preparation → 
+    This uses the full RAG pipeline: retrieval → context preparation →
     prompt building → LLM generation.
 
     Examples:
@@ -399,9 +405,7 @@ def ask(
             generator = AnswerGenerator(config=config)
 
             # Generate answer
-            result = generator.generate_rag_response(
-                query=question, k=k, include_sources=show_sources
-            )
+            result = generator.generate_rag_response(query=question, k=k, include_sources=show_sources)
 
             elapsed = time.time() - start_time
 
@@ -424,14 +428,14 @@ def ask(
                     # Format source info
                     source_title = f"[{source['index']}] Score: {source['score']:.4f}"
 
-                    if source.get('citation'):
+                    if source.get("citation"):
                         source_title += f" | {source['citation']}"
-                    elif source.get('source_file'):
+                    elif source.get("source_file"):
                         source_title += f" | {source['source_file']}"
 
                     if verbose:
                         # Detailed view with preview
-                        source_text = source.get('text', '')
+                        source_text = source.get("text", "")
                         console.print(
                             Panel(
                                 source_text,
@@ -447,9 +451,7 @@ def ask(
 
             # Show metadata if verbose
             if verbose:
-                meta_table = Table(
-                    title="Metadata", show_header=False, box=None, padding=(0, 1)
-                )
+                meta_table = Table(title="Metadata", show_header=False, box=None, padding=(0, 1))
                 meta_table.add_column("Key", style="dim")
                 meta_table.add_column("Value", style="green")
 
@@ -461,16 +463,11 @@ def ask(
 
                 console.print(meta_table)
                 console.print()
-                
+
                 # Display timing breakdown if available
                 if result.timing:
                     timing_summary = result.timing.format_timing_summary()
-                    console.print(Panel(
-                        timing_summary,
-                        title="⏱️  Performance Breakdown",
-                        border_style="blue",
-                        padding=(1, 2)
-                    ))
+                    console.print(Panel(timing_summary, title="⏱️  Performance Breakdown", border_style="blue", padding=(1, 2)))
                     console.print()
 
         except Exception as e:
@@ -675,11 +672,7 @@ def sessions(
         return
 
     # Sort by updated_at (most recent first)
-    sessions_list = sorted(
-        sessions_list,
-        key=lambda s: datetime.fromisoformat(s["updated_at"]),
-        reverse=True
-    )
+    sessions_list = sorted(sessions_list, key=lambda s: datetime.fromisoformat(s["updated_at"]), reverse=True)
 
     console.print(f"📋 [bold cyan]Saved Chat Sessions ({len(sessions_list)}):[/bold cyan]\n")
 
@@ -689,32 +682,27 @@ def sessions(
     table.add_column("Session ID", style="cyan", no_wrap=True)
     table.add_column("Messages", justify="right", style="green", width=10)
     table.add_column("Last Updated", style="yellow", width=14)
-    
+
     if verbose:
         table.add_column("Created", style="dim", width=16)
 
     for i, session in enumerate(sessions_list, 1):
         session_id = session["session_id"]
-        
+
         # Parse timestamp
         updated_at = datetime.fromisoformat(session["updated_at"])
         time_ago = _format_time_ago(updated_at)
-        
-        row = [
-            str(i),
-            session_id,
-            str(session["message_count"]),
-            time_ago
-        ]
-        
+
+        row = [str(i), session_id, str(session["message_count"]), time_ago]
+
         if verbose:
             created_at = datetime.fromisoformat(session["created_at"])
             row.append(created_at.strftime("%Y-%m-%d %H:%M"))
-        
+
         table.add_row(*row)
 
     console.print(table)
-    
+
     # Show most recent session info
     if sessions_list:
         most_recent = sessions_list[0]
@@ -726,10 +714,10 @@ def sessions(
 def _format_time_ago(dt: datetime) -> str:
     """Format datetime as human-readable time ago."""
     from datetime import datetime, timedelta
-    
+
     now = datetime.now()
     diff = now - dt
-    
+
     if diff < timedelta(minutes=1):
         return "just now"
     elif diff < timedelta(hours=1):
@@ -826,9 +814,7 @@ def clear_sessions(
 
     # Confirm deletion
     if not confirm:
-        console.print(
-            "⚠️  [bold yellow]WARNING:[/bold yellow] This will permanently delete ALL chat sessions and messages!"
-        )
+        console.print("⚠️  [bold yellow]WARNING:[/bold yellow] This will permanently delete ALL chat sessions and messages!")
         response = typer.confirm("Are you sure you want to continue?")
         if not response:
             console.print("Cancelled.", style="yellow")
@@ -981,9 +967,7 @@ def chat(
             with console.status("[bold green]Thinking..."):
                 start_time = time.time()
 
-                result = generator.generate_chat_response(
-                    message=message, include_sources=show_sources
-                )
+                result = generator.generate_chat_response(message=message, include_sources=show_sources)
 
                 elapsed = time.time() - start_time
 

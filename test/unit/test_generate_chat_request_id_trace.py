@@ -113,10 +113,7 @@ class TestQueryTracePersistence:
             request_id="req-789",
         )
 
-        assistant_call = [
-            call for call in session_manager.add_message.call_args_list
-            if call.kwargs.get("role") == "assistant"
-        ]
+        assistant_call = [call for call in session_manager.add_message.call_args_list if call.kwargs.get("role") == "assistant"]
         assert len(assistant_call) == 1
         assert assistant_call[0].kwargs.get("message_id") == "req-789"
 

@@ -61,9 +61,7 @@ class TestQueryTraceSurvivesDbReload:
         sm.save_query_trace(QueryTrace(request_id="req-dup", session_id="s1", query_text="second"))
 
         conn = sqlite3.connect(sm.db_path)
-        rows = conn.execute(
-            "SELECT trace_json FROM query_traces WHERE request_id = ?", ("req-dup",)
-        ).fetchall()
+        rows = conn.execute("SELECT trace_json FROM query_traces WHERE request_id = ?", ("req-dup",)).fetchall()
         conn.close()
 
         assert len(rows) == 1

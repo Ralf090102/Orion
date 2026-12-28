@@ -158,9 +158,7 @@ class RerankerSettingsUpdate(BaseModel):
     batch_size: Optional[int] = Field(None, ge=1, le=128, description="Batch size (1-128)")
     timeout: Optional[int] = Field(None, ge=10, description="Timeout (min 10s)")
     top_k: Optional[int] = Field(None, ge=1, le=50, description="Top k (1-50)")
-    score_threshold: Optional[float] = Field(
-        None, allow_inf_nan=False, description="Score threshold (a logit, can be below 0)"
-    )
+    score_threshold: Optional[float] = Field(None, allow_inf_nan=False, description="Score threshold (a logit, can be below 0)")
 
 
 # ========== GENERATION SETTINGS ==========
