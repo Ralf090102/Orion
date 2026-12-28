@@ -40,7 +40,7 @@ class QueryRequest(BaseModel):
         default=None,
         ge=0.0,
         le=1.0,
-        description="Minimum similarity score threshold (uses config default if None)",
+        description="Minimum score of a result (if None: no minimum with reranking, else the config default)",
     )
     verbose: Optional[bool] = Field(
         default=False,
@@ -62,7 +62,7 @@ class QueryRequest(BaseModel):
                 "query": "What is machine learning?",
                 "k": None,  # Uses config default
                 "enable_reranking": None,  # Uses config default
-                "similarity_threshold": None,  # Uses config default
+                "similarity_threshold": None,
                 "verbose": False,
             }
         }
