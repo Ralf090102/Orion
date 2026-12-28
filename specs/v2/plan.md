@@ -18,28 +18,32 @@ The numbers R1 to R16 in the tickets are the rows of that review.
 
 ## In scope
 1. **Backend checks on GitHub** that run and can be green (R15).
-2. **Chats are kept**, and a deleted chat is deleted fully (R1, R13).
-3. **Stop stops, and chats don't mix** (R9).
-4. **A label when nothing was found** (R2).
-5. **Documents:** an edited file replaces its old version; list and delete single documents (R3).
-6. **Ingestion:** a true report, more kinds of files, no freezing (R7, R12).
-7. **Settings** that have an effect and survive a restart (R8, R11).
-8. **Start and connection:** this PC only, clear messages about Ollama, the first question as fast as the second (R5, R6, R10).
-9. **Cleaner text and a new development index** (R14, R16).
-10. **Version 0.2.0 installed on the user's PC**, without a public release.
+2. **This PC only, and a port for tests** (R5). Early, so that no check can reach the installed app.
+3. **Chats are kept**, and a deleted chat is deleted fully (R1, R13).
+4. **Chats don't mix** (R9).
+5. **Stop stops** the answer and keeps what was written.
+6. **Documents:** an edited file replaces its old version; list and delete single documents (R3).
+7. **Ingestion:** a true report, more kinds of files, no freezing (R7, R12).
+8. **Cleaner text and a new development index** (R14, R16).
+9. **A label when nothing was found** (R2).
+10. **Settings** that have an effect and survive a restart (R8, R11).
+11. **The models are loaded once**, and the first question is as fast as the second (R10).
+12. **Clear messages about Ollama** (R6).
+13. **Version 0.2.0 installed on the user's PC**, without a public release.
 
 ## Non-goals
 - The reranker's cutoff (R4). It needs answers to be measured, which is Lyra v4. It stays at −3.
 - Several knowledge bases. Libra marks that test "not supported".
 - Speech, attached files, another embedding model: `specs/backlog.md`.
 - A login or use from other devices.
+- Removing questions from the log files: no redaction, as decided on 2026-09-11. They go when the log rotates.
 - A public release.
 
 ## Decisions
 - **The program sets the "Not from your documents" label, not the model.** Beat: relying on the prompt alone, which the model followed in 21 of 30 cases. The prompt sentence comes on top.
 - **Chat still answers from general knowledge when nothing was found** (user, 2026-12-28). Beat: refusing, as `/api/ask` does and keeps doing.
 - **A document is its full path.** Beat: its content hash, which makes an edited file a second document and gives two copies of a file the same ids.
-- **A file that is gone from the disk stays in Orion, marked "file not found"** (user). Why: an unplugged drive would otherwise empty the knowledge base.
+- **A file that is gone from the disk stays in Orion, marked "file not found"** (user). Why: an unplugged drive would otherwise empty the knowledge base. This holds for the folder watcher too, which removes such a document today.
 - **Leaving a chat doesn't stop its answer; Stop keeps the part already written** (user).
 - **Orion tells the user that Ollama is off and doesn't start it** (user).
 - **Leftovers of deleted chats are removed for good at the first start** (user).
@@ -48,7 +52,7 @@ The numbers R1 to R16 in the tickets are the rows of that review.
 
 ## How it is checked
 - Every bug fix starts with a test that fails on `pre-v2`.
-- Tests and checks never use the real data folders: `ORION_DATA_DIR` points to a temporary folder. The installed app is touched in ticket 10 only, after a backup.
+- Checks never use the real data folders or port 8000, since the installed app stays open in the tray and holds the user's chats. `ORION_DATA_DIR` points to a temporary folder, `ORION_PORT` is 8100, and the page gets its address through `VITE_BACKEND_URL` and `VITE_BACKEND_WS`. Before the first call that changes something, a check confirms that `persist_directory` in `/api/status` is the temporary folder. The installed app is touched in ticket 13 only, after a backup.
 - Outside check: `lyra compare` with the 108 questions, which stay in `~/.lyra` and out of this repo, also in evidence files.
 - One heavy process at a time (Ollama, the API, a comparison): the PC has 16 GB.
 

@@ -5,14 +5,17 @@
 | Ticket | Status | Depends on | Wave | Evidence |
 |---|---|---|---|---|
 | 01-backend-checks | ready | none | 1 | |
-| 02-chats-kept | ready | 01 | 2 | |
-| 03-stop-and-isolation | ready | 02 | 3 | |
-| 04-nothing-found | ready | 03 | 4 | |
-| 05-documents | ready | 01 | 2 | |
-| 06-ingestion-report | ready | 05 | 3 | |
-| 07-settings | ready | 04, 06 | 5 | |
-| 08-start-and-connection | ready | 07 | 6 | |
-| 09-cleaner-text | ready | 06 | 4 | |
-| 10-smoke-run | ready | all | 7 | |
+| 02-address-and-port | ready | 01 | 2 | |
+| 03-chats-kept | ready | 02 | 3 | |
+| 04-chats-apart | ready | 03 | 4 | |
+| 05-stop | ready | 04 | 5 | |
+| 06-documents | ready | 02 | 3 | |
+| 07-ingestion-report | ready | 06 | 4 | |
+| 08-cleaner-text | ready | 07 | 5 | |
+| 09-nothing-found | ready | 05, 08 | 6 | |
+| 10-settings | ready | 07, 09 | 7 | |
+| 11-models-once | ready | 10 | 8 | |
+| 12-ollama-messages | ready | 11 | 9 | |
+| 13-smoke-run | ready | all | 10 | |
 
 `ready` = specified and buildable once its dependencies are `done`. v1 is the app up to `a2dfd52` (tag `pre-v2`), built before this folder existed.

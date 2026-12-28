@@ -13,7 +13,8 @@ CI is red on `main`: Black wants to reformat 52 files, Ruff reports 1,856 errors
    - `lint` (Black, Ruff) and `test-unit` don't wait for each other;
    - `test-unit` runs `pytest test/unit test/api` on `windows-latest`, since the app is for Windows and its path and encoding bugs only show there;
    - the step for `test/core/rag/test_query_fast.py` and `--cov=core` are gone; coverage measures `src` and `backend`.
-6. **Frontend job:** the type check runs and prints its errors with `continue-on-error: true`. `npm run test` and `npm run build` block. If one of them fails today for a reason outside this ticket, it gets `continue-on-error` too and a line in `specs/backlog.md`.
+6. **A draft pull request** from `v2/build` into `main` is opened after the first commit and stays open during v2, so that every push is checked.
+7. **Frontend job:** the type check runs and prints its errors with `continue-on-error: true`. `npm run test` and `npm run build` block. If one of them fails today for a reason outside this ticket, it gets `continue-on-error` too and a line in `specs/backlog.md`.
 
 ## Non-goals
 The 84 frontend type errors. Branch protection rules. The jobs `test-integrated` and `test-llm`, beyond the Python version.

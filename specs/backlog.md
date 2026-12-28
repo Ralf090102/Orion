@@ -12,6 +12,7 @@
 - Changing the embedding model on the settings page, with a new index made for it. Why: read-only in v2.
 - Several knowledge bases. Why: large, and Libra can mark it "not supported".
 - Following a running answer word by word after coming back to its chat. Why: it is shown when it's finished.
+- What Chroma leaves in its files after a delete, if ticket 06 finds something.
 - Starting Ollama from Orion. Why: the message may be enough.
 
 ## From before
