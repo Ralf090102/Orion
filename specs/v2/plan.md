@@ -59,3 +59,5 @@ The numbers R1 to R16 in the tickets are the rows of that review.
 ## Amendments
 - 2026-12-28, 01: no `.git-blame-ignore-revs`. The pull request is squashed on merge, so the hashes of its commits won't exist on `main`.
 - 2026-12-28, 01: the commit with Ruff's automatic fixes doesn't pass the tests by itself: it turned `Optional[callable]` into `callable | None`, which fails at import. The commit after it corrects the type. The git guard blocks rewriting it, and the squash removes it.
+- 2026-12-28, 02: `/api/status` never reports the index: it reads `retriever.vector_store`, which only the tests' fake has. Until ticket 12, which owns `health.py`, fixes that, checks confirm the temporary folder with `vectorstore.persist_directory` in `/api/settings`.
+- 2026-12-28, 02: the tests get a temporary data folder of their own (`test/conftest.py`). Before, `/api/ready` opened the checkout's chats and index during a test run, with the 7-day cleanup.

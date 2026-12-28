@@ -15,6 +15,7 @@
 - Following a running answer word by word after coming back to its chat. Why: it is shown when it's finished.
 - What Chroma leaves in its files after a delete, if ticket 06 finds something.
 - Starting Ollama from Orion. Why: the message may be enough.
+- The "VM" mode of `scripts/full_stack.*`, which serves Orion to other PCs. Ticket 02 refuses those by their `Host` and `Origin`. Remove the mode, or give it a login.
 
 ## From before
 - A "why this answer" panel that reads the `QueryTrace`.
