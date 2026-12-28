@@ -9,7 +9,14 @@ Depends() singletons for lightweight fakes via `app.dependency_overrides`.
 """
 
 import math
+import os
+import tempfile
 from types import SimpleNamespace
+
+# Before anything of Orion is imported: some routes build the real services in spite of the fakes
+# below, and those would open, and clean up, the chats and the index in this checkout's data/.
+_DATA_FOLDER = tempfile.TemporaryDirectory(prefix="orion-tests-", ignore_cleanup_errors=True)
+os.environ["ORION_DATA_DIR"] = _DATA_FOLDER.name
 
 import pytest
 from fastapi.testclient import TestClient
@@ -80,6 +87,7 @@ def client(monkeypatch, test_config):
     """TestClient with the ML lifespan disabled and heavy deps faked out."""
     monkeypatch.setattr("backend.app.initialize_resources", lambda: None)
     monkeypatch.setattr("backend.app.cleanup_resources", lambda: None)
+    monkeypatch.setattr("backend.app.warm_up_retriever_background", lambda: None)
 
     from backend.app import app
 
@@ -88,7 +96,7 @@ def client(monkeypatch, test_config):
     app.dependency_overrides[get_session_manager_dependency] = lambda: FakeSessionManager()
     app.dependency_overrides[get_generator_dependency] = lambda: FakeGenerator()
 
-    with TestClient(app) as test_client:
+    with TestClient(app, base_url="http://localhost:8000") as test_client:
         yield test_client
 
     app.dependency_overrides.clear()
