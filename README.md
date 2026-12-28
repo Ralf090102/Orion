@@ -45,7 +45,7 @@ Orion consists of four main components:
 ### Retrieval Pipeline
 - **Hybrid Search**: Combines semantic vector search with BM25 keyword matching
 - **Reciprocal Rank Fusion (RRF)**: Industry-standard fusion algorithm for optimal result merging
-- **MMR Diversity**: Maximal Marginal Relevance prevents redundant results
+- **MMR Diversity**: Maximal Marginal Relevance prevents redundant results (off by default: it dropped right passages)
 - **Cross-Encoder Reranking**: Two-stage retrieval with precision reranking
 - **SQLite Embedding Cache**: Fast cached lookups with 10-100x improvement over file-based caching
 
@@ -169,8 +169,11 @@ ORION_EMBEDDING_MODEL=all-MiniLM-L12-v2
 ORION_EMBEDDING_BATCH_SIZE=64
 
 # Retrieval settings
-ORION_RETRIEVAL_DEFAULT_K=5
+ORION_RETRIEVAL_DEFAULT_K=5            # passages handed to the model
+ORION_RETRIEVAL_MMR_FETCH_K=20         # candidates the reranker picks them from
 ORION_RETRIEVAL_ENABLE_RERANKING=true
+ORION_RETRIEVAL_ENABLE_MMR=false
+ORION_RERANKER_SCORE_THRESHOLD=-3.0    # a logit, about -11 to 11, not 0-1
 
 # TTS settings
 ORION_TTS_PROVIDER=piper

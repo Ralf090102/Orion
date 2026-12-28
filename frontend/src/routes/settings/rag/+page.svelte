@@ -29,7 +29,7 @@
 			enable_hybrid_search: true,
 			semantic_weight: 0.8,
 			keyword_weight: 0.2,
-			enable_mmr: true,
+			enable_mmr: false,
 			mmr_diversity_bias: 0.5,
 			mmr_fetch_k: 20,
 			mmr_threshold: 0.475
@@ -39,7 +39,7 @@
 			batch_size: 16,
 			timeout: 30,
 			top_k: 10,
-			score_threshold: 0.5
+			score_threshold: -3
 		},
 		generation: {
 			mode: "rag",
@@ -439,7 +439,7 @@
 			<h2 class="mb-4 text-lg font-semibold text-gray-900 dark:text-gray-100">Retrieval</h2>
 			
 			<div class="flex flex-col gap-4">
-				<div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+				<div class="grid grid-cols-2 sm:grid-cols-4 gap-4">
 					<div>
 						<label for="default-k" class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
 							Default K
@@ -453,6 +453,21 @@
 							class="w-full rounded-lg border border-gray-300 bg-white px-4 py-2 text-gray-900 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100"
 						/>
 						<p class="mt-1 text-xs text-gray-500">Documents to retrieve</p>
+					</div>
+
+					<div>
+						<label for="candidates" class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
+							Candidates
+						</label>
+						<input
+							type="number"
+							id="candidates"
+							bind:value={settings.retrieval.mmr_fetch_k}
+							min="1"
+							max="200"
+							class="w-full rounded-lg border border-gray-300 bg-white px-4 py-2 text-gray-900 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100"
+						/>
+						<p class="mt-1 text-xs text-gray-500">Passages the reranker picks from</p>
 					</div>
 
 					<div>
@@ -549,7 +564,7 @@
 				{/if}
 
 				{#if settings.retrieval.enable_mmr}
-					<div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+					<div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
 						<div>
 							<label for="mmr-diversity-bias" class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
 								MMR Diversity Bias
@@ -561,20 +576,6 @@
 								min="0"
 								max="1"
 								step="0.1"
-								class="w-full rounded-lg border border-gray-300 bg-white px-4 py-2 text-gray-900 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100"
-							/>
-						</div>
-
-						<div>
-							<label for="mmr-fetch-k" class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
-								MMR Fetch K
-							</label>
-							<input
-								type="number"
-								id="mmr-fetch-k"
-								bind:value={settings.retrieval.mmr_fetch_k}
-								min="1"
-								max="200"
 								class="w-full rounded-lg border border-gray-300 bg-white px-4 py-2 text-gray-900 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100"
 							/>
 						</div>
@@ -668,11 +669,10 @@
 							type="number"
 							id="reranker-score-threshold"
 							bind:value={settings.reranker.score_threshold}
-							min="0"
-							max="1"
 							step="0.1"
 							class="w-full rounded-lg border border-gray-300 bg-white px-4 py-2 text-gray-900 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100"
 						/>
+						<p class="mt-1 text-xs text-gray-500">A logit, about -11 to 11</p>
 					</div>
 				</div>
 			</div>
