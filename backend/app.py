@@ -4,14 +4,22 @@ Orion Backend API - FastAPI Application
 Main FastAPI application with CORS, lifespan events, and route registration.
 """
 
+import errno
 import logging
+import os
+import re
+import socket
 import sys
 import time
 from contextlib import asynccontextmanager
 
+import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from starlette.datastructures import Headers
+from starlette.types import ASGIApp, Receive, Scope, Send
+from uvicorn.supervisors import ChangeReload
 
 from backend.dependencies import cleanup_resources, initialize_resources, warm_up_retriever_background
 from backend.metrics import metrics_collector
@@ -112,6 +120,7 @@ app = FastAPI(
 # website, so matching the pattern is as safe as listing every variant.
 ALLOWED_ORIGINS = [
     "http://localhost:5173",  # Vite dev server (frontend/vite.config.ts devUrl)
+    "http://127.0.0.1:5173",
 ]
 ALLOWED_ORIGIN_REGEX = r"^(https?://tauri\.localhost|tauri://localhost)$"
 
@@ -126,13 +135,45 @@ app.add_middleware(
 )
 
 
+# ========== OTHER WEBSITES ==========
+class RefuseOtherWebsites:
+    """Keeps every website that is open in the user's browser away from this API, which has no login.
+
+    CORS above only hides the answer from such a page; the request itself still arrives and would
+    change settings or delete chats. Programs such as Lyra send no Origin and pass. The Host is
+    checked because a website can point its own name at 127.0.0.1, and then counts as same-site.
+    """
+
+    def __init__(self, app: ASGIApp):
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        refusal = self._refusal(scope) if scope["type"] in ("http", "websocket") else None
+        await (refusal or self.app)(scope, receive, send)
+
+    @staticmethod
+    def _refusal(scope: Scope) -> JSONResponse | None:
+        headers = Headers(scope=scope)
+        host = headers.get("host", "").rsplit(":", 1)[0].lower()
+        if host not in ("localhost", "127.0.0.1", os.environ.get("ORION_HOST", "127.0.0.1")):
+            return JSONResponse({"detail": "Orion answers to localhost and 127.0.0.1 only."}, status_code=400)
+
+        reads_only = scope["type"] == "http" and scope["method"] in ("GET", "HEAD", "OPTIONS")
+        origin = headers.get("origin")
+        if reads_only or origin is None or origin in ALLOWED_ORIGINS or re.match(ALLOWED_ORIGIN_REGEX, origin):
+            return None
+        return JSONResponse({"detail": "Only Orion's own page can do this."}, status_code=403)
+
+
+app.add_middleware(RefuseOtherWebsites)
+
+
 # ========== METRICS MIDDLEWARE ==========
 @app.middleware("http")
 async def track_request_metrics(request: Request, call_next):
     """Records request count/latency/errors per route, keyed by route template
     (e.g. "GET /api/chat/{session_id}") rather than the raw resolved path, so
     metrics aggregate across different session/file IDs instead of fragmenting."""
-    logger.info(f"CORS SMOKE TEST -- Origin header: {request.headers.get('origin')!r}")
     start = time.monotonic()
     response = await call_next(request)
     latency_ms = (time.monotonic() - start) * 1000
@@ -251,20 +292,51 @@ async def websocket_chat(websocket: WebSocket, session_id: str):
     )
 
 
-# ========== STARTUP MESSAGE ==========
-@app.on_event("startup")
-async def startup_message():
-    """Print startup information."""
-    logger.info("=" * 60)
-    logger.info("Orion Backend API is ready!")
-    logger.info("Docs: http://localhost:8000/docs")
-    logger.info("=" * 60)
+# ========== START ==========
+PORT_TAKEN = 98  # exit code, read by frontend/src-tauri/src/backend.rs. Uvicorn itself uses 1 and 3.
 
 
-if __name__ == "__main__":
-    import os
+def _open_port(host: str, port: int) -> socket.socket:
+    """Open the port for this process alone, or raise OSError if another program has it."""
 
-    import uvicorn
+    def opened(family: socket.AddressFamily, address: str, option: int) -> socket.socket:
+        listener = socket.socket(family)
+        try:
+            listener.setsockopt(socket.SOL_SOCKET, option, 1)
+            if family == socket.AF_INET6:
+                listener.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+            listener.bind((address, port))
+        except OSError:
+            listener.close()
+            raise
+        return listener
+
+    if sys.platform != "win32":
+        return opened(socket.AF_INET, host, socket.SO_REUSEADDR)
+
+    # Windows opens 127.0.0.1 even while another program listens on every address, exclusive or
+    # not. Only opening every address, of IPv6 too, finds that program, so that is tried first.
+    if socket.has_dualstack_ipv6():
+        opened(socket.AF_INET6, "::", socket.SO_EXCLUSIVEADDRUSE).close()
+    opened(socket.AF_INET, "0.0.0.0", socket.SO_EXCLUSIVEADDRUSE).close()
+    return opened(socket.AF_INET, host, socket.SO_EXCLUSIVEADDRUSE)
+
+
+def main() -> None:
+    """Run the API: `python -m backend.app`. ORION_HOST and ORION_PORT are for tests."""
+    host = os.environ.get("ORION_HOST", "127.0.0.1")
+    port = int(os.environ.get("ORION_PORT", "8000"))
+    try:
+        listener = _open_port(host, port)
+    except OSError as e:
+        # EACCES: the other program belongs to another user, or Windows itself keeps the port.
+        if e.errno not in (errno.EADDRINUSE, errno.EACCES):
+            raise
+        print(f"Port {port} is used by another program. Close it and start Orion again.", file=sys.stderr)
+        sys.exit(PORT_TAKEN)
+    listener.set_inheritable(True)
+    # backend.rs waits for "Port ... is Orion's": from here on, whoever answers there is this API.
+    print(f"Port {port} is Orion's: http://{host}:{port}", flush=True)
 
     # backend.rs sets ORION_PACKAGED=1 when launching the bundled Python
     # runtime from a packaged/installed build, and 0 (or unset, for anyone
@@ -272,23 +344,34 @@ if __name__ == "__main__":
     # spawns an extra file-watcher supervisor process that's pure overhead in
     # a shipped install -- nobody edits backend/src on an end user's machine
     # -- and adds avoidable startup latency and file-scan surface.
-    is_packaged = os.environ.get("ORION_PACKAGED") == "1"
-    reload = not is_packaged
-
-    # Run with: python -m backend.app
-    # Or: uvicorn backend.app:app --reload --host 0.0.0.0 --port 8000
-    uvicorn.run(
+    reload = os.environ.get("ORION_PACKAGED") != "1"
+    config = uvicorn.Config(
         "backend.app:app",
-        host="0.0.0.0",
-        port=8000,
+        host=host,
+        port=port,
         reload=reload,
         # Without reload_dirs, uvicorn watches the whole CWD -- which is the
         # repo root (backend.rs spawns this from the project root) -- so any
         # frontend build (npm run build, npx tauri build) writing to
         # frontend/dist, frontend/.svelte-kit, or frontend/src-tauri/target
         # triggers spurious backend restarts. Only backend/ and src/ contain
-        # Python source that should ever trigger a reload. Only meaningful
-        # when reload=True, so omitted entirely in packaged builds.
-        **({"reload_dirs": ["backend", "src"]} if reload else {}),
+        # Python source that should ever trigger a reload.
+        reload_dirs=["backend", "src"] if reload else None,
         log_level="info",
     )
+    # What uvicorn.run() does, with a port that is open already. Left to itself, uvicorn opens it
+    # in a way that shares it with other programs, and only after the database is open.
+    server = uvicorn.Server(config)
+    try:
+        if reload:
+            ChangeReload(config, target=server.run, sockets=[listener]).run()
+        else:
+            server.run(sockets=[listener])
+    except KeyboardInterrupt:
+        pass
+    if not reload and not server.started:
+        sys.exit(3)
+
+
+if __name__ == "__main__":
+    main()
