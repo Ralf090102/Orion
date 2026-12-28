@@ -1,3 +1,4 @@
+import math
 import os
 from src.utilities.utils import log_error
 from dataclasses import asdict, dataclass, field
@@ -197,9 +198,9 @@ class RetrievalConfig(BaseConfig):
     keyword_weight: float = 0.2
 
     # MMR (Maximal Marginal Relevance)
-    enable_mmr: bool = True
+    enable_mmr: bool = False  # drops right passages: 47 of 84 left after the search, 65 without it (2026-12-28)
     mmr_diversity_bias: float = 0.5
-    mmr_fetch_k: int = 20
+    mmr_fetch_k: int = 20  # candidates the search hands to the reranker, also with MMR off
     mmr_threshold: float = 0.475
 
     @classmethod
@@ -213,7 +214,7 @@ class RetrievalConfig(BaseConfig):
             enable_hybrid_search=get_env_bool("ORION_RETRIEVAL_ENABLE_HYBRID_SEARCH", True),
             semantic_weight=get_env_float("ORION_RETRIEVAL_SEMANTIC_WEIGHT", 0.8),
             keyword_weight=get_env_float("ORION_RETRIEVAL_KEYWORD_WEIGHT", 0.2),
-            enable_mmr=get_env_bool("ORION_RETRIEVAL_ENABLE_MMR", True),
+            enable_mmr=get_env_bool("ORION_RETRIEVAL_ENABLE_MMR", False),
             mmr_diversity_bias=get_env_float("ORION_RETRIEVAL_MMR_DIVERSITY_BIAS", 0.5),
             mmr_fetch_k=get_env_int("ORION_RETRIEVAL_MMR_FETCH_K", 20),
             mmr_threshold=get_env_float("ORION_RETRIEVAL_MMR_THRESHOLD", 0.475),
@@ -225,6 +226,8 @@ class RetrievalConfig(BaseConfig):
             raise ValueError("default_k must be positive")
         if self.max_k < self.default_k:
             raise ValueError("max_k must be >= default_k")
+        if self.mmr_fetch_k < self.default_k:
+            raise ValueError("mmr_fetch_k must be >= default_k")
         if not 0.0 <= self.similarity_threshold <= 1.0:
             raise ValueError("similarity_threshold must be between 0.0 and 1.0")
         if self.enable_hybrid_search:
@@ -237,8 +240,6 @@ class RetrievalConfig(BaseConfig):
         if self.enable_mmr:
             if not 0.0 <= self.mmr_diversity_bias <= 1.0:
                 raise ValueError("mmr_diversity_bias must be between 0.0 and 1.0")
-            if self.mmr_fetch_k < self.default_k:
-                raise ValueError("mmr_fetch_k must be >= default_k")
 
 
 @dataclass
@@ -249,7 +250,9 @@ class RerankerConfig(BaseConfig):
     batch_size: int = 16
     timeout: int = 30
     top_k: int = 10
-    score_threshold: float = 0.0  # Cross-encoder scores are logits, not 0-1; keep low to avoid over-filtering
+    # Cross-encoder scores are logits, about -11 to 11, so right passages can score below 0. Going lower than -3 costs:
+    # of 24 questions without an answer, 19 found nothing at -3, 13 at -8 and none without a cutoff (2026-12-28).
+    score_threshold: float = -3.0
 
     # Caching and batch processing
     batch_analysis_size: int = 10
@@ -263,7 +266,7 @@ class RerankerConfig(BaseConfig):
             batch_size=get_env_int("ORION_RERANKER_BATCH_SIZE", 16),
             timeout=get_env_int("ORION_RERANKER_TIMEOUT", 30),
             top_k=get_env_int("ORION_RERANKER_TOP_K", 10),
-            score_threshold=get_env_float("ORION_RERANKER_SCORE_THRESHOLD", 0.0),
+            score_threshold=get_env_float("ORION_RERANKER_SCORE_THRESHOLD", -3.0),
             batch_analysis_size=get_env_int("ORION_RERANKER_BATCH_ANALYSIS_SIZE", 10),
             enable_batch_processing=get_env_bool("ORION_RERANKER_ENABLE_BATCH_PROCESSING", True),
         )
@@ -274,8 +277,8 @@ class RerankerConfig(BaseConfig):
             raise ValueError("batch_size must be positive")
         if self.top_k <= 0:
             raise ValueError("top_k must be positive")
-        if not 0.0 <= self.score_threshold <= 1.0:
-            raise ValueError("score_threshold must be between 0.0 and 1.0")
+        if not math.isfinite(self.score_threshold):
+            raise ValueError("score_threshold must be a finite number")
 
 @dataclass
 class LLMConfig(BaseConfig):
@@ -1131,7 +1134,12 @@ def get_config(from_env: bool = False) -> OrionConfig:
             ORION_LLM_TEMPERATURE=0.7
             ORION_VECTORSTORE_COLLECTION_NAME="Orion_knowledge_base"
             ORION_VECTORSTORE_PERSIST_DIRECTORY="./data/chroma-data"
-            ORION_RETRIEVAL_DEFAULT_K=5        System Configuration:
+            ORION_RETRIEVAL_DEFAULT_K=5
+            ORION_RETRIEVAL_MMR_FETCH_K=20
+            ORION_RETRIEVAL_ENABLE_MMR=false
+            ORION_RERANKER_SCORE_THRESHOLD=-3.0
+
+        System Configuration:
             ORION_STORAGE_DATA_DIRECTORY="./Orion-data"
             ORION_SYSTEM_REQUIRE_OLLAMA=true
             ORION_GPU_ENABLED=true

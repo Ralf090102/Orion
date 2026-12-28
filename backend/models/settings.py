@@ -92,7 +92,7 @@ class RetrievalSettings(BaseModel):
     keyword_weight: float = Field(..., description="Weight for keyword search (0-1)")
     enable_mmr: bool = Field(..., description="Enable MMR diversity")
     mmr_diversity_bias: float = Field(..., description="MMR diversity bias (0=relevance, 1=diversity)")
-    mmr_fetch_k: int = Field(..., description="Number of candidates for MMR")
+    mmr_fetch_k: int = Field(..., description="Number of candidates the search hands to the reranker")
     mmr_threshold: float = Field(..., description="MMR similarity threshold")
 
     class Config:
@@ -105,7 +105,7 @@ class RetrievalSettings(BaseModel):
                 "enable_hybrid_search": True,
                 "semantic_weight": 0.8,
                 "keyword_weight": 0.2,
-                "enable_mmr": True,
+                "enable_mmr": False,
                 "mmr_diversity_bias": 0.5,
                 "mmr_fetch_k": 20,
                 "mmr_threshold": 0.475,
@@ -125,7 +125,7 @@ class RetrievalSettingsUpdate(BaseModel):
     keyword_weight: Optional[float] = Field(None, ge=0.0, le=1.0, description="Keyword weight (0-1)")
     enable_mmr: Optional[bool] = Field(None, description="Enable MMR")
     mmr_diversity_bias: Optional[float] = Field(None, ge=0.0, le=1.0, description="MMR diversity (0-1)")
-    mmr_fetch_k: Optional[int] = Field(None, ge=1, le=200, description="MMR fetch k (1-200)")
+    mmr_fetch_k: Optional[int] = Field(None, ge=1, le=200, description="Candidates for the reranker (1-200)")
     mmr_threshold: Optional[float] = Field(None, ge=0.0, le=1.0, description="MMR threshold (0-1)")
 
 
@@ -137,7 +137,7 @@ class RerankerSettings(BaseModel):
     batch_size: int = Field(..., description="Reranking batch size")
     timeout: int = Field(..., description="Timeout in seconds")
     top_k: int = Field(..., description="Top k results after reranking")
-    score_threshold: float = Field(..., description="Minimum reranker score")
+    score_threshold: float = Field(..., description="Minimum reranker score (a logit, can be below 0)")
 
     class Config:
         json_schema_extra = {
@@ -146,7 +146,7 @@ class RerankerSettings(BaseModel):
                 "batch_size": 16,
                 "timeout": 30,
                 "top_k": 10,
-                "score_threshold": 0.5,
+                "score_threshold": -3.0,
             }
         }
 
@@ -158,7 +158,9 @@ class RerankerSettingsUpdate(BaseModel):
     batch_size: Optional[int] = Field(None, ge=1, le=128, description="Batch size (1-128)")
     timeout: Optional[int] = Field(None, ge=10, description="Timeout (min 10s)")
     top_k: Optional[int] = Field(None, ge=1, le=50, description="Top k (1-50)")
-    score_threshold: Optional[float] = Field(None, ge=0.0, le=1.0, description="Score threshold (0-1)")
+    score_threshold: Optional[float] = Field(
+        None, allow_inf_nan=False, description="Score threshold (a logit, can be below 0)"
+    )
 
 
 # ========== GENERATION SETTINGS ==========

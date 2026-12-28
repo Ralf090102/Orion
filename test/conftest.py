@@ -8,6 +8,9 @@ So `client` patches the lifespan to a no-op and swaps the heavy
 Depends() singletons for lightweight fakes via `app.dependency_overrides`.
 """
 
+import math
+from types import SimpleNamespace
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -17,6 +20,9 @@ from backend.dependencies import (
     get_retriever_dependency,
     get_session_manager_dependency,
 )
+from src.retrieval.reranker import RerankerManager
+from src.retrieval.retriever import OrionRetriever
+from src.retrieval.search import MMRSearcher
 from src.utilities.config import OrionConfig
 
 
@@ -86,3 +92,74 @@ def client(monkeypatch, test_config):
         yield test_client
 
     app.dependency_overrides.clear()
+
+
+def _vector(cosine: float) -> list[float]:
+    """A unit vector with this cosine similarity to the query, [1, 0]."""
+    return [cosine, math.sqrt(1 - cosine**2)]
+
+
+class FakeEmbeddings:
+    def __init__(self, passages):
+        self.passages = passages
+
+    def encode_single(self, text):
+        return [1.0, 0.0]
+
+    def encode_batch(self, texts):
+        return [_vector(self.passages[text][0]) for text in texts]
+
+
+class FakeStore:
+    """Chroma's response shapes. The name of a passage is its id and its text."""
+
+    def __init__(self, passages):
+        self.passages = passages
+        self.collection = SimpleNamespace(get=self._get)
+
+    def _get(self, include):
+        names = list(self.passages)
+        return {"ids": names, "documents": names, "metadatas": [{} for _ in names]}
+
+    def get_collection_stats(self):
+        return {"document_count": len(self.passages)}
+
+    def query(self, query_embeddings, n_results, where, include):
+        names = sorted(self.passages, key=lambda name: -self.passages[name][0])[:n_results]
+        cosines = [self.passages[name][0] for name in names]
+        return {
+            "ids": [names],
+            "documents": [names],
+            "metadatas": [[{} for _ in names]],
+            "distances": [[1 - cosine for cosine in cosines]],
+            "embeddings": [[_vector(cosine) for cosine in cosines]],
+        }
+
+
+class FakeCrossEncoder:
+    def __init__(self, passages):
+        self.passages = passages
+
+    def predict(self, pairs):
+        return [self.passages[text][1] for _query, text in pairs]
+
+
+@pytest.fixture
+def make_retriever():
+    """An OrionRetriever over {name: (cosine similarity to the query, logit)}.
+
+    The search, fusion, reranking and MMR code is the real one. The embedding
+    model, the cross-encoder and Chroma are faked, with these fixed scores.
+    """
+
+    def make(passages, config=None):
+        retriever = OrionRetriever(config=config or OrionConfig())
+        retriever._vector_store = FakeStore(passages)
+        retriever._embedding_manager = FakeEmbeddings(passages)
+        retriever._reranker = RerankerManager(retriever.config)
+        retriever._reranker.model = FakeCrossEncoder(passages)
+        retriever._mmr_searcher = MMRSearcher(retriever._embedding_manager, retriever.config)
+        retriever._initialized = True
+        return retriever
+
+    return make

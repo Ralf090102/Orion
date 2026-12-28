@@ -88,11 +88,12 @@ async def query_knowledge_base(
             if request.enable_reranking is not None
             else config.rag.retrieval.enable_reranking
         )
-        similarity_threshold = (
-            request.similarity_threshold
-            if request.similarity_threshold is not None
-            else config.rag.retrieval.similarity_threshold
-        )
+        similarity_threshold = request.similarity_threshold
+        if similarity_threshold is None and config.rag.retrieval.enable_mmr:
+            # The config's threshold is for cosine similarities, and only MMR
+            # turns the scores into those. Without it they are logits, which
+            # the reranker has cut already, or fusion scores of at most 0.017.
+            similarity_threshold = config.rag.retrieval.similarity_threshold
         verbose = request.verbose
         
         logger.info(
@@ -109,7 +110,8 @@ async def query_knowledge_base(
         
         # Filter by similarity threshold
         original_count = len(results)
-        results = [r for r in results if r.score >= similarity_threshold]
+        if similarity_threshold is not None:
+            results = [r for r in results if r.score >= similarity_threshold]
         filtered_count = original_count - len(results)
         
         if filtered_count > 0:

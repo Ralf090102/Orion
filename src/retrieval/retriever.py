@@ -288,7 +288,7 @@ class OrionRetriever:
         k: int = 5,
         search_type: str = "hybrid",
         enable_reranking: bool = True,
-        enable_mmr: bool = True,
+        enable_mmr: bool | None = None,
         request_id: str | None = None,
         trace: Optional["QueryTrace"] = None,
     ) -> tuple[list[SearchResult], TimingBreakdown]:
@@ -300,7 +300,8 @@ class OrionRetriever:
             k: Number of results to return (default: 5)
             search_type: Type of search - 'semantic' or 'hybrid' (default: 'hybrid')
             enable_reranking: Whether to apply reranking (default: True)
-            enable_mmr: Whether to apply MMR diversity (default: True)
+            enable_mmr: Whether to apply MMR diversity. If None, uses
+                config.rag.retrieval.enable_mmr
             request_id: Optional correlation ID for this query, purely for
                 log context (see src/utilities/request_context.py) -- not
                 otherwise used inside this method.
@@ -318,6 +319,9 @@ class OrionRetriever:
         """
         import time
 
+        if enable_mmr is None:
+            enable_mmr = self.config.rag.retrieval.enable_mmr
+
         # Initialize timing
         timing = TimingBreakdown()
         overall_start = time.time()
@@ -332,9 +336,13 @@ class OrionRetriever:
             log_info(f"Knowledge base contains {doc_count} documents", config=self.config)
             log_info(f"Querying: '{query_text}' (type: {search_type}, k: {k})", config=self.config)
 
+            # The reranker picks the k passages out of more candidates, so
+            # that a right passage the search ranks below k still gets scored.
+            candidates = max(k, self.config.rag.retrieval.mmr_fetch_k) if enable_reranking else k
+
             # Perform initial search (includes embedding and search time)
             search_start = time.time()
-            results = self._perform_search(query_text, k=k, search_type=search_type, trace=trace)
+            results = self._perform_search(query_text, k=candidates, search_type=search_type, trace=trace)
             search_elapsed = time.time() - search_start
 
             # Estimate embedding took ~30% of search time, search ~70%
