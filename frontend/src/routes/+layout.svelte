@@ -22,7 +22,8 @@
 	import IconShare from "$lib/components/icons/IconShare.svelte";
 	import { shareModal } from "$lib/stores/shareModal";
 	import ConvoModeToggle from "$lib/components/ConvoModeToggle.svelte";
-	import { BACKEND_URL } from '$lib/utils/backendUrl';
+	import { BACKEND_URL, getServiceState } from '$lib/utils/backendUrl';
+	import { invoke } from '@tauri-apps/api/core';
 	import { isTauri } from '$lib/tauri';
 	import { initConversationMode, enableConversationMode } from "$lib/stores/conversationMode.svelte";
 
@@ -31,6 +32,32 @@
 	// Backend connectivity state
 	let backendConnected = $state(true);
 	let backendCheckInterval: ReturnType<typeof setInterval> | null = null;
+
+	// In the desktop app: the shell's own backend, until it runs. Nothing else of the
+	// page is shown before that, so nothing asks for anything.
+	let service = $state(data.service);
+	const waitsForService = ['starting', 'ended'].includes(data.service?.state ?? '');
+	const serviceProblem = $derived(
+		service?.state !== 'ended'
+			? undefined
+			: service.code === 98 // PORT_TAKEN in backend/app.py
+				? `Port ${service.port} is used by another program. Close it and start Orion again.`
+				: "Orion's service didn't start."
+	);
+
+	onMount(() => {
+		if (!waitsForService) return;
+		const poll = setInterval(async () => {
+			service = await getServiceState();
+			// From the start again, now with the chats and the settings.
+			if (service?.state === 'running') location.reload();
+		}, 500);
+		return () => clearInterval(poll);
+	});
+
+	async function openLogs() {
+		await invoke('open_folder', { path: await invoke<string>('get_logs_dir') });
+	}
 
 	// App update state
 	let updateReady = $state(false);
@@ -249,6 +276,8 @@
 	});
 
 	onMount(async () => {
+		if (waitsForService) return;
+
 		// Check backend connectivity immediately and periodically
 		await checkBackendHealth();
 		backendCheckInterval = setInterval(checkBackendHealth, 10000); // Check every 10s
@@ -328,6 +357,27 @@
 	{/if}
 </svelte:head>
 
+{#if waitsForService}
+	<div
+		class="fixed flex h-full w-screen flex-col items-center justify-center gap-4 px-6 text-center dark:text-gray-300"
+		role="status"
+	>
+		{#if serviceProblem}
+			<p class="text-lg font-medium">{serviceProblem}</p>
+			{#if service?.code !== 98}
+				<button
+					type="button"
+					class="rounded-lg border border-gray-300 bg-white px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-200 dark:hover:bg-gray-600"
+					onclick={openLogs}
+				>
+					Open Logs Folder
+				</button>
+			{/if}
+		{:else}
+			<p>Orion is starting…</p>
+		{/if}
+	</div>
+{:else}
 <div
 	class="fixed grid h-full w-screen grid-cols-1 grid-rows-[auto,1fr] overflow-hidden text-smd {!isNavCollapsed
 		? 'md:grid-cols-[290px,1fr]'
@@ -430,3 +480,4 @@
 		</script>
 	{/if}
 </div>
+{/if}
