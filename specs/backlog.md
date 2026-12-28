@@ -7,6 +7,7 @@
 
 ## Deferred from v2 (2026-12-28)
 - The 84 type errors of the frontend. Why: the app works, and v2 is about the backend.
+- 7 of the 10 frontend test files fail: they import `mongodb`, `uuid` and `$lib/server`, left over from the chat page Orion's frontend was built on. Delete them with the code they test, then let the frontend tests block in CI. Why: outside ticket 01, which doesn't touch `frontend/`.
 - Speech recognition settings, which do nothing, and the microphone that may hear Orion speak. Why: voice doesn't help Libra or Lyra.
 - Attached files: the whole text is used as the search query, and a file that can't be read is skipped without a word. Why: no test needs it.
 - Changing the embedding model on the settings page, with a new index made for it. Why: read-only in v2.
