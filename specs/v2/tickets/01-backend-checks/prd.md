@@ -5,7 +5,7 @@ CI is red on `main`: Black wants to reformat 52 files, Ruff reports 1,856 errors
 ## Behaviour
 1. **Tag first.** `pre-v2` on `a2dfd52`, pushed, before any other commit of this version.
 2. **Fixed tool versions.** Black and Ruff are pinned to one exact version each in the `dev` extra of `pyproject.toml`.
-3. **Three commits, in this order:** only Black; only Ruff's safe automatic fixes; then the rest by hand. The hashes of the first two go into `.git-blame-ignore-revs`.
+3. **Three commits, in this order:** only Black; only Ruff's safe automatic fixes; then the rest by hand.
 4. **Rules that would mean rewriting working code** (names, line length after Black) may be switched off in `pyproject.toml`, each with its reason in a comment. All `F` rules and `E9` stay on.
 5. **`ci.yml`:**
    - runs on a push to `main` and on every pull request into `main`;
@@ -19,6 +19,6 @@ CI is red on `main`: Black wants to reformat 52 files, Ruff reports 1,856 errors
 ## Non-goals
 The 84 frontend type errors. Branch protection rules. The jobs `test-integrated` and `test-llm`, beyond the Python version.
 
-**May touch:** `backend/`, `src/`, `test/`, `run.py`, `set_dependencies.py`, `pyproject.toml`, `.pre-commit-config.yaml`, `.git-blame-ignore-revs`, `.github/workflows/ci.yml`, `specs/backlog.md`
+**May touch:** `backend/`, `src/`, `test/`, `run.py`, `set_dependencies.py`, `pyproject.toml`, `.pre-commit-config.yaml`, `.github/workflows/ci.yml`, `specs/backlog.md`
 
 **Must not touch:** `frontend/`, `scripts/`
