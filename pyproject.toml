@@ -64,8 +64,8 @@ include = ["*"]
 
 [project.optional-dependencies]
 dev = [
-    "black",
-    "ruff", 
+    "black==26.1.0",
+    "ruff==0.14.14",
     "pytest",
     "pytest-asyncio",
     "httpx",
