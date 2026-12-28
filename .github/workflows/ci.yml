@@ -106,7 +106,8 @@ jobs:
           path: test-results/junit-slow.xml
 
   frontend-test:
-    runs-on: ubuntu-latest
+    # Not "latest" (26.04): the Playwright version of package-lock.json has no browser for it.
+    runs-on: ubuntu-24.04
     defaults:
       run:
         working-directory: ./frontend
