@@ -227,10 +227,11 @@ async def root():
 
 # ========== ROUTE REGISTRATION ==========
 # Import and include routers
-from backend.api import chat, health, ingestion, models, rag, settings, speech
+from backend.api import chat, documents, health, ingestion, models, rag, settings, speech
 
 app.include_router(settings.router)
 app.include_router(ingestion.router)
+app.include_router(documents.router)
 app.include_router(rag.router)
 app.include_router(chat.router)
 app.include_router(speech.router)

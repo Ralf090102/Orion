@@ -5,12 +5,14 @@ Endpoints for document ingestion, knowledge base management, and file processing
 """
 
 import logging
+import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status
 
 from backend.dependencies import get_config_dependency, reset_retriever
 from backend.models.ingestion import (
@@ -26,7 +28,7 @@ from backend.models.ingestion import (
     WatchdogStatusResponse,
     WatchdogStopRequest,
 )
-from src.core.ingest import clear_knowledge_base, ingest_documents
+from src.core.ingest import ChangeRunningError, clear_knowledge_base, ingest_documents, ingest_with_watchdog
 from src.retrieval.watchdog import FileWatcher
 from src.utilities.config import OrionConfig
 
@@ -39,8 +41,12 @@ router = APIRouter()
 # In production, use Redis or database for persistence
 _ingestion_tasks: dict[str, IngestionTask] = {}
 
+# One thread, so that the tasks run in the order in which they were asked for
+_background_ingests = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ingest")
+
 # ========== WATCHDOG MANAGER (SINGLETON) ==========
 _file_watcher: FileWatcher | None = None
+_watcher_changing = threading.Lock()
 
 
 def _create_task(path: str) -> str:
@@ -96,6 +102,7 @@ def _background_ingestion(task_id: str, path: str, clear_existing: bool, config:
             source_path=path,
             config=config,
             clear_existing=clear_existing,
+            wait=True,
         )
 
         # Calculate processing time
@@ -148,7 +155,7 @@ def _background_ingestion(task_id: str, path: str, clear_existing: bool, config:
     description="Ingest documents into knowledge base (synchronous)",
     tags=["Ingestion"],
 )
-async def ingest_sync(
+def ingest_sync(
     request: IngestRequest,
     config: OrionConfig = Depends(get_config_dependency),
 ):
@@ -166,7 +173,7 @@ async def ingest_sync(
         IngestResponse with statistics
 
     Raises:
-        HTTPException: If path doesn't exist or ingestion fails
+        HTTPException: 404 if the path doesn't exist, 409 if another change is running, 500 if ingestion fails
     """
     # Validate path exists
     path_obj = Path(request.path)
@@ -224,6 +231,8 @@ async def ingest_sync(
             timestamp=datetime.now(),
         )
 
+    except ChangeRunningError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
     except Exception as e:
         logger.error(f"Synchronous ingestion failed: {e}", exc_info=True)
         raise HTTPException(
@@ -242,18 +251,16 @@ async def ingest_sync(
 )
 async def ingest_async(
     request: IngestRequest,
-    background_tasks: BackgroundTasks,
     config: OrionConfig = Depends(get_config_dependency),
 ):
     """
     Ingest documents asynchronously.
 
     Returns immediately with a task ID. Use /api/ingest/status/{task_id}
-    to check progress.
+    to check progress. The task waits until its turn if another change is running.
 
     Args:
         request: Ingestion request with path and options
-        background_tasks: FastAPI background tasks
         config: Configuration instance (injected)
 
     Returns:
@@ -274,7 +281,7 @@ async def ingest_async(
     task_id = _create_task(request.path)
 
     # Schedule background ingestion
-    background_tasks.add_task(
+    _background_ingests.submit(
         _background_ingestion,
         task_id=task_id,
         path=request.path,
@@ -350,7 +357,7 @@ async def list_tasks():
     description="Delete all documents and embeddings from knowledge base",
     tags=["Ingestion"],
 )
-async def clear_kb(
+def clear_kb(
     request: ClearRequest,
     config: OrionConfig = Depends(get_config_dependency),
 ):
@@ -367,7 +374,7 @@ async def clear_kb(
         ClearResponse with status
 
     Raises:
-        HTTPException: If clear operation fails
+        HTTPException: 409 if another change is running, 500 if clear operation fails
     """
     try:
         logger.warning("Clearing knowledge base...")
@@ -390,6 +397,8 @@ async def clear_kb(
                 detail="Failed to clear knowledge base",
             )
 
+    except ChangeRunningError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
     except Exception as e:
         logger.error(f"Failed to clear knowledge base: {e}", exc_info=True)
         raise HTTPException(
@@ -436,6 +445,23 @@ async def delete_task(task_id: str):
 
 
 # ========== WATCHDOG ENDPOINTS ==========
+def _watch(paths: list[str], recursive: bool, debounce_seconds: float, config: OrionConfig) -> WatchdogStatusResponse:
+    """Start a new file watcher for these directories."""
+    global _file_watcher
+
+    config.watchdog.paths = paths
+    config.watchdog.recursive = recursive
+    config.watchdog.debounce_seconds = debounce_seconds
+    _, watcher = ingest_with_watchdog(paths, config=config, after_change=reset_retriever)
+    if not watcher.is_watching():
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to start file watcher",
+        )
+    _file_watcher = watcher
+    return WatchdogStatusResponse(**watcher.get_status())
+
+
 @router.post(
     "/api/watchdog/start",
     response_model=WatchdogResponse,
@@ -443,7 +469,7 @@ async def delete_task(task_id: str):
     description="Start watching directories for file changes and auto-ingest",
     tags=["Watchdog"],
 )
-async def start_watchdog(
+def start_watchdog(
     request: WatchdogStartRequest,
     config: OrionConfig = Depends(get_config_dependency),
 ):
@@ -463,98 +489,51 @@ async def start_watchdog(
     Raises:
         HTTPException: If watcher is already running or start fails
     """
-    global _file_watcher
-
-    # Check if already watching
-    if _file_watcher and _file_watcher.is_watching():
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="File watcher is already running. Stop it first before starting a new one.",
-        )
-
-    # Validate paths exist
-    valid_paths = []
-    for path_str in request.paths:
-        path = Path(path_str)
-        if not path.exists():
-            logger.warning(f"Path does not exist: {path_str}")
-            continue
-        if not path.is_dir():
-            logger.warning(f"Path is not a directory: {path_str}")
-            continue
-        valid_paths.append(str(path.resolve()))
-
-    if not valid_paths:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="No valid directories to watch. All paths must exist and be directories.",
-        )
-
-    try:
-        from src.core.ingest import DocumentIngestor
-        from src.retrieval.watchdog import create_file_watcher
-
-        logger.info(f"Starting file watcher for {len(valid_paths)} paths")
-
-        # Create document ingestor
-        ingestor = DocumentIngestor(config=config)
-
-        # Create callbacks for file events
-        def handle_file_change(file_path: str):
-            """Handle file addition or modification"""
-            logger.info(f"Ingesting file from watchdog: {file_path}")
-            try:
-                success, metadata, errors = ingestor.ingest_file(file_path)
-                if success:
-                    logger.info(f"Watchdog ingestion successful: {file_path}")
-                    # Reset retriever to pick up new documents
-                    reset_retriever()
-                else:
-                    logger.error(f"Watchdog ingestion failed: {file_path} - {errors}")
-            except Exception as e:
-                logger.error(f"Error during watchdog ingestion: {e}", exc_info=True)
-
-        # Update watchdog config with request parameters
-        config.watchdog.paths = valid_paths
-        config.watchdog.recursive = request.recursive
-        config.watchdog.debounce_seconds = request.debounce_seconds
-
-        # Create and start watcher
-        _file_watcher = create_file_watcher(
-            vector_store=ingestor.vector_store,
-            on_file_added=handle_file_change,
-            on_file_modified=handle_file_change,
-            config=config,
-        )
-
-        success = _file_watcher.start(paths=valid_paths)
-
-        if not success:
+    with _watcher_changing:
+        # Check if already watching
+        if _file_watcher and _file_watcher.is_watching():
             raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="Failed to start file watcher",
+                status_code=status.HTTP_409_CONFLICT,
+                detail="File watcher is already running. Stop it first before starting a new one.",
             )
 
-        # Get watcher status
-        watcher_info = _file_watcher.get_status()
-        status_response = WatchdogStatusResponse(**watcher_info)
+        # Validate paths exist
+        valid_paths = []
+        for path_str in request.paths:
+            path = Path(path_str)
+            if not path.exists():
+                logger.warning(f"Path does not exist: {path_str}")
+                continue
+            if not path.is_dir():
+                logger.warning(f"Path is not a directory: {path_str}")
+                continue
+            valid_paths.append(str(path.resolve()))
 
-        logger.info(f"File watcher started successfully for {len(valid_paths)} paths")
+        if not valid_paths:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="No valid directories to watch. All paths must exist and be directories.",
+            )
 
-        return WatchdogResponse(
-            status="success",
-            message=f"File watcher started for {len(valid_paths)} directory(ies)",
-            watcher_status=status_response,
-        )
+        try:
+            status_response = _watch(valid_paths, request.recursive, request.debounce_seconds, config)
 
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Failed to start watchdog: {e}", exc_info=True)
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to start file watcher: {str(e)}",
-        )
+            logger.info(f"File watcher started successfully for {len(valid_paths)} paths")
+
+            return WatchdogResponse(
+                status="success",
+                message=f"File watcher started for {len(valid_paths)} directory(ies)",
+                watcher_status=status_response,
+            )
+
+        except HTTPException:
+            raise
+        except Exception as e:
+            logger.error(f"Failed to start watchdog: {e}", exc_info=True)
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=f"Failed to start file watcher: {str(e)}",
+            )
 
 
 @router.post(
@@ -564,7 +543,7 @@ async def start_watchdog(
     description="Stop watching all paths or a specific path",
     tags=["Watchdog"],
 )
-async def stop_watchdog(
+def stop_watchdog(
     request: WatchdogStopRequest = WatchdogStopRequest(),
     config: OrionConfig = Depends(get_config_dependency),
 ):
@@ -585,59 +564,20 @@ async def stop_watchdog(
     Raises:
         HTTPException: If watcher is not running or stop fails
     """
-    global _file_watcher
-
-    if not _file_watcher or not _file_watcher.is_watching():
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="File watcher is not running",
-        )
-
-    try:
-        stop_path = request.path
-
-        # Stop all paths or entire watcher
-        if not stop_path or stop_path.lower() == "all":
-            logger.info("Stopping file watcher for all paths")
-
-            success = _file_watcher.stop()
-
-            if not success:
-                raise HTTPException(
-                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                    detail="Failed to stop file watcher",
-                )
-
-            logger.info("File watcher stopped successfully")
-
-            return WatchdogResponse(
-                status="success",
-                message="File watcher stopped for all paths",
-                watcher_status=None,
+    with _watcher_changing:
+        if not _file_watcher or not _file_watcher.is_watching():
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="File watcher is not running",
             )
 
-        # Stop watching a specific path
-        else:
-            # Normalize the path
-            path_to_remove = str(Path(stop_path).resolve())
+        try:
+            stop_path = request.path
 
-            # Get current watched paths
-            current_paths = _file_watcher.get_watched_paths()
+            # Stop all paths or entire watcher
+            if not stop_path or stop_path.lower() == "all":
+                logger.info("Stopping file watcher for all paths")
 
-            # Check if path is being watched
-            if path_to_remove not in current_paths:
-                raise HTTPException(
-                    status_code=status.HTTP_404_NOT_FOUND,
-                    detail=f"Path is not being watched: {stop_path}",
-                )
-
-            # Remove the path from watched paths
-            remaining_paths = [p for p in current_paths if p != path_to_remove]
-
-            logger.info(f"Stopping watcher for path: {path_to_remove}")
-
-            # If no paths remain, stop the entire watcher
-            if not remaining_paths:
                 success = _file_watcher.stop()
 
                 if not success:
@@ -646,84 +586,79 @@ async def stop_watchdog(
                         detail="Failed to stop file watcher",
                     )
 
-                logger.info("Stopped watcher for last path - watcher fully stopped")
+                logger.info("File watcher stopped successfully")
 
                 return WatchdogResponse(
                     status="success",
-                    message=f"Stopped watching {stop_path} (last path - watcher stopped)",
+                    message="File watcher stopped for all paths",
                     watcher_status=None,
                 )
 
-            # Restart watcher with remaining paths
-            # Get current config
-            current_status = _file_watcher.get_status()
-            debounce = current_status["debounce_seconds"]
-            recursive = current_status["recursive"]
+            # Stop watching a specific path
+            else:
+                # Normalize the path
+                path_to_remove = str(Path(stop_path).resolve())
 
-            # Stop current watcher
-            _file_watcher.stop()
+                # Get current watched paths
+                current_paths = _file_watcher.get_watched_paths()
 
-            # Recreate watcher with remaining paths
-            from src.core.ingest import DocumentIngestor
-            from src.retrieval.watchdog import create_file_watcher
+                # Check if path is being watched
+                if path_to_remove not in current_paths:
+                    raise HTTPException(
+                        status_code=status.HTTP_404_NOT_FOUND,
+                        detail=f"Path is not being watched: {stop_path}",
+                    )
 
-            ingestor = DocumentIngestor(config=config)
+                # Remove the path from watched paths
+                remaining_paths = [p for p in current_paths if p != path_to_remove]
 
-            def handle_file_change(file_path: str):
-                """Handle file addition or modification"""
-                logger.info(f"Ingesting file from watchdog: {file_path}")
-                try:
-                    success, metadata, errors = ingestor.ingest_file(file_path)
-                    if success:
-                        logger.info(f"Watchdog ingestion successful: {file_path}")
-                        reset_retriever()
-                    else:
-                        logger.error(f"Watchdog ingestion failed: {file_path} - {errors}")
-                except Exception as e:
-                    logger.error(f"Error during watchdog ingestion: {e}", exc_info=True)
+                logger.info(f"Stopping watcher for path: {path_to_remove}")
 
-            # Update config
-            config.watchdog.paths = remaining_paths
-            config.watchdog.recursive = recursive
-            config.watchdog.debounce_seconds = debounce
+                # If no paths remain, stop the entire watcher
+                if not remaining_paths:
+                    success = _file_watcher.stop()
 
-            # Create new watcher
-            _file_watcher = create_file_watcher(
-                vector_store=ingestor.vector_store,
-                on_file_added=handle_file_change,
-                on_file_modified=handle_file_change,
-                config=config,
-            )
+                    if not success:
+                        raise HTTPException(
+                            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                            detail="Failed to stop file watcher",
+                        )
 
-            # Start with remaining paths
-            success = _file_watcher.start(paths=remaining_paths)
+                    logger.info("Stopped watcher for last path - watcher fully stopped")
 
-            if not success:
-                raise HTTPException(
-                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                    detail="Failed to restart watcher with remaining paths",
+                    return WatchdogResponse(
+                        status="success",
+                        message=f"Stopped watching {stop_path} (last path - watcher stopped)",
+                        watcher_status=None,
+                    )
+
+                # Restart watcher with remaining paths
+                # Get current config
+                current_status = _file_watcher.get_status()
+                debounce = current_status["debounce_seconds"]
+                recursive = current_status["recursive"]
+
+                # Stop current watcher
+                _file_watcher.stop()
+
+                status_response = _watch(remaining_paths, recursive, debounce, config)
+
+                logger.info(f"Stopped watching {path_to_remove}, now watching {len(remaining_paths)} path(s)")
+
+                return WatchdogResponse(
+                    status="success",
+                    message=f"Stopped watching {stop_path}. Still watching {len(remaining_paths)} path(s).",
+                    watcher_status=status_response,
                 )
 
-            # Get updated status
-            watcher_info = _file_watcher.get_status()
-            status_response = WatchdogStatusResponse(**watcher_info)
-
-            logger.info(f"Stopped watching {path_to_remove}, now watching {len(remaining_paths)} path(s)")
-
-            return WatchdogResponse(
-                status="success",
-                message=f"Stopped watching {stop_path}. Still watching {len(remaining_paths)} path(s).",
-                watcher_status=status_response,
+        except HTTPException:
+            raise
+        except Exception as e:
+            logger.error(f"Failed to stop watchdog: {e}", exc_info=True)
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=f"Failed to stop file watcher: {str(e)}",
             )
-
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Failed to stop watchdog: {e}", exc_info=True)
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to stop file watcher: {str(e)}",
-        )
 
 
 @router.get(
@@ -740,8 +675,6 @@ async def get_watchdog_status():
     Returns:
         WatchdogStatusResponse with current status and configuration
     """
-    global _file_watcher
-
     if not _file_watcher:
         # Watcher never created
         return WatchdogStatusResponse(

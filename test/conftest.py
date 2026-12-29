@@ -144,6 +144,24 @@ class FakeStore:
         }
 
 
+class FakeEmbeddingManager:
+    """In place of the embedding model when documents are ingested. The vectors mean nothing."""
+
+    def __init__(self, config=None):
+        pass
+
+    def encode_batch(self, texts):
+        return [[float(len(text)), float(sum(map(ord, text)) % 997), 1.0] for text in texts]
+
+
+@pytest.fixture
+def library(test_config, tmp_path, monkeypatch):
+    """The configuration of an empty index: Chroma is the real one, in a temporary folder."""
+    monkeypatch.setattr("src.core.ingest.EmbeddingManager", FakeEmbeddingManager)
+    test_config.rag.vectorstore.persist_directory = str(tmp_path / "chroma")
+    return test_config
+
+
 class FakeCrossEncoder:
     def __init__(self, passages):
         self.passages = passages

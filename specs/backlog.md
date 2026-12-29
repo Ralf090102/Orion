@@ -13,7 +13,8 @@
 - Changing the embedding model on the settings page, with a new index made for it. Why: read-only in v2.
 - Several knowledge bases. Why: large, and Libra can mark it "not supported".
 - Following a running answer word by word after coming back to its chat. Why: it is shown when it's finished.
-- What Chroma leaves in its files after a delete, if ticket 06 finds something.
+- **What a deleted document leaves in Chroma's files:** its text, until enough other changes follow, and pieces of it after that ([measured](v2/evidence/chroma-residue.md)). Emptying `embeddings_queue` and a `VACUUM` after a delete would remove it, as for chats. Why: it changes Chroma's own tables, so it needs a check with every new version of Chroma.
+- `run.py` doesn't know `ORION_DATA_DIR` or the other variables: it always uses `./data` of the folder it is started in. A test from outside can hit the wrong index that way. Why: found in ticket 06, and none of the tickets covers it.
 - Starting Ollama from Orion. Why: the message may be enough.
 - The "VM" mode of `scripts/full_stack.*`, which serves Orion to other PCs. Ticket 02 refuses those by their `Host` and `Origin`. Remove the mode, or give it a login.
 - `isTauri()` in `frontend/src/lib/tauri.ts` is false in the real window (checked 2026-12-29), so the start, stop and logs buttons of the settings, the folder picker, the notifications and the update check have never worked there. The fix is one line, but it also switches on updates that install themselves at the start. Why: that is a decision for the user.

@@ -141,7 +141,16 @@ def sources(
                     console.print(f"Metadata: {chunk.get('metadata', {})}")
 
         else:
-            sources = vector_store.list_all_sources()
+            sources = [
+                {
+                    "id": document.id,
+                    "source_file": document.path,
+                    "file_name": Path(document.path).name,
+                    "file_type": Path(document.path).suffix.lower().lstrip("."),
+                    "chunk_count": len(document.passage_ids),
+                }
+                for document in vector_store.documents().values()
+            ]
 
             if not sources:
                 log_info("No documents found in knowledge base", config=config)

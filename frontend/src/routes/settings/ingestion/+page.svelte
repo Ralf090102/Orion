@@ -12,6 +12,7 @@
 
 	import { BACKEND_URL } from '$lib/utils/backendUrl';
 	import { isTauri, selectFolder, showNotification } from '$lib/tauri';
+	import YourDocuments from './YourDocuments.svelte';
 
 	// Ingestion form state
 	let ingestPaths = $state<string[]>([""]);
@@ -42,12 +43,14 @@
 	let error = $state<string | null>(null);
 	let success = $state<string | null>(null);
 	let activeSection = $state('ingest');
+	let documentChanges = $state(0);
 	let pollingInterval: ReturnType<typeof setInterval> | null = null;
 
 	const sections = [
 		{ id: 'ingest', label: 'Ingest Documents' },
 		{ id: 'tasks', label: 'Task Management' },
 		{ id: 'watchdog', label: 'Auto-Ingestion' },
+		{ id: 'documents', label: 'Your Documents' },
 		{ id: 'clear', label: 'Clear Knowledge Base' }
 	];
 
@@ -142,7 +145,7 @@
 			
 			// Check if any tasks just completed - if so, do delayed refreshes
 			// to ensure we get the final stats (don't update immediately to save CPU)
-			const previouslyRunning = tasks.filter(t => t.status === 'running').map(t => t.task_id);
+			const previouslyRunning = tasks.filter(t => t.status === 'running' || t.status === 'pending').map(t => t.task_id);
 			const nowCompleted = newTasks.filter(t => 
 				previouslyRunning.includes(t.task_id) && 
 				(t.status === 'completed' || t.status === 'failed')
@@ -150,6 +153,7 @@
 			
 			// Send notifications for completed tasks
 			if (nowCompleted.length > 0) {
+				documentChanges++;
 				for (const task of nowCompleted) {
 					if (task.status === 'completed') {
 						const docsCount = task.stats?.total_documents || 0;
@@ -282,6 +286,7 @@
 			error = err instanceof Error ? err.message : 'Ingestion failed';
 		} finally {
 			loading = false;
+			documentChanges++;
 		}
 	}
 
@@ -307,6 +312,7 @@
 			}
 
 			success = 'Knowledge base cleared successfully';
+			documentChanges++;
 			
 		} catch (err) {
 			console.error('Failed to clear knowledge base:', err);
@@ -480,7 +486,7 @@
 
 	<!-- Navigation Tabs -->
 	<div class="sticky top-0 z-10 -mx-5 sm:-mx-8 px-5 sm:px-8 bg-gray-50 dark:bg-gray-900 border-b border-gray-200 dark:border-gray-700 py-3">
-		<div class="flex gap-2 overflow-x-auto scrollbar-custom pb-1">
+		<div class="flex gap-2 overflow-x-auto scrollbar-custom pb-1 sm:flex-wrap">
 			{#each sections as section}
 				<button
 					type="button"
@@ -588,7 +594,7 @@
 						<div class="flex items-start gap-2">
 							<CarbonWarning class="size-4 text-amber-600 dark:text-amber-400 flex-shrink-0 mt-0.5" />
 							<p class="text-xs text-amber-800 dark:text-amber-300">
-								Warning: This will permanently delete all existing documents and embeddings before ingestion.
+								Once the new documents are in, all others are removed from Orion. If no file can be read, nothing is removed.
 							</p>
 						</div>
 					</div>
@@ -794,6 +800,11 @@
 				</div>
 			</div>
 		</section>
+		{/if}
+
+		<!-- Your Documents Section -->
+		{#if activeSection === 'documents'}
+			<YourDocuments changes={documentChanges} />
 		{/if}
 
 		<!-- Clear Knowledge Base Section -->

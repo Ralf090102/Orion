@@ -5,7 +5,7 @@ The page says "Successfully ingested" and leaves out the failures. "Search subfo
 ## Behaviour
 1. **The report:** `added`, `replaced`, `failed` and `unsupported` as numbers, and `failures`, a list with the file and a reason for each failed one, complete. The page shows "18 added, 2 replaced, 2 failed" and the first 10 failures, with "Show all" for more. All failed: shown as an error, not as a success.
 2. **Reasons in plain words:** the file is empty; no text found (a scan?); the file is in use or can't be opened; damaged or protected; everything else with the error's text.
-3. **Unsupported files** in a folder are counted, not listed, and aren't failures. A single unsupported file named directly is a failure. A folder without a supported file: "No supported files in this folder".
+3. **Unsupported files** in a folder are counted, not listed, and aren't failures. A single unsupported file named directly is a failure. Word's hidden `~$` files are left out altogether. A folder without a supported file: "No supported files in this folder".
 4. **`recursive`** reaches the search for files, on all ways in.
 5. **No freezing:** the work runs outside the event loop, for the normal and the background way.
 6. **Every kind of file on the list can be read:**

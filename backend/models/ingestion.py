@@ -21,7 +21,7 @@ class IngestRequest(BaseModel):
     )
     clear_existing: bool = Field(
         default=False,
-        description="Clear existing knowledge base before ingestion",
+        description="Remove all other documents once the new ones are in",
     )
     recursive: bool = Field(
         default=True,
@@ -110,6 +110,34 @@ class IngestResponse(BaseModel):
                 "timestamp": "2026-01-25T14:30:00",
             }
         }
+
+
+# ========== DOCUMENT MODELS ==========
+class Document(BaseModel):
+    """One file in the knowledge base."""
+
+    id: str = Field(..., description="Identifies the document by its full path")
+    name: str = Field(..., description="File name")
+    folder: str = Field(..., description="The folder the file is in")
+    type: str = Field(..., description="File extension without the dot", examples=["pdf"])
+    passages: int = Field(..., description="Number of passages the document was cut into")
+    ingested_at: datetime | None = Field(default=None, description="When it was last ingested")
+    on_disk: bool | None = Field(
+        default=None, description="Whether the file still exists. Empty if its drive didn't answer in time"
+    )
+
+
+class DocumentList(BaseModel):
+    """Every document in the knowledge base."""
+
+    documents: list[Document]
+
+
+class DocumentDeleted(BaseModel):
+    """A document that was removed."""
+
+    id: str
+    passages: int = Field(..., description="Number of passages that were removed")
 
 
 # ========== BACKGROUND TASK MODELS ==========

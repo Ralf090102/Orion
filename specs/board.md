@@ -9,7 +9,7 @@
 | 03-chats-kept | done | 02 | 3 | [below](#03-chats-kept) |
 | 04-chats-apart | done | 03 | 4 | [below](#04-chats-apart) |
 | 05-stop | done | 04 | 5 | [below](#05-stop) |
-| 06-documents | building | 02 | 3 | |
+| 06-documents | done | 02 | 3 | [below](#06-documents) |
 | 07-ingestion-report | ready | 06 | 4 | |
 | 08-cleaner-text | ready | 07 | 5 | |
 | 09-nothing-found | ready | 05, 08 | 6 | |
@@ -73,3 +73,18 @@
 - **Deleting an answering chat:** no session, message or trace is left once the answer has ended. **Another socket** can stop it, and gets the same `done`.
 - **In the real page** (19 checks by script): [stopped, after a reload](v2/evidence/05-stopped-reload.png); [left and come back](v2/evidence/05-still-answering.png), then the answer by itself, and once Stop; the box is free 54 to 71 ms after Stop; [refused](v2/evidence/05-refused.png), with the question back in the box.
 - 230 tests pass. 85 type errors in the frontend before and after.
+
+### 06-documents
+2026-12-29. Real API processes on temporary folders, with the real embedding model and Chroma.
+- **Edited:** on `pre-v2`, a price list ingested, edited and ingested again: the search gives 4 passages with the old price and 4 with the new one. v2 on that same index: one document, and after the next edit the new price only, also with 50 results and no reranking. The same for a file that got shorter, for a path in capitals, and through the watcher.
+- **Unchanged:** with chunks of 300 instead of 512 characters, 8 passages in place of 4.
+- **Copies:** two documents; with one deleted, the search still finds the other.
+- **Failure:** the file held open by another program: "Permission denied", and the old version is found and listed as before. A write that fails halfway, at each of its two steps and on an index of `pre-v2`: every passage, its metadata and its vector as before.
+- **Deleted:** 200, then 404; search, list and Chroma's `get` know nothing of it, the file is there. [What stays in Chroma's files](v2/evidence/chroma-residue.md).
+- **Watcher,** real file events: edited, saved through a temporary file, renamed, renamed twice, moved to another folder, its folder renamed or moved, two files that swap names: always one document per file. Deleted on the disk: `on_disk` false, and still found.
+- **`skip_existing`,** with `run.py ingest`: of three files, only the one that got the content of another is read again.
+- **Clearing with an ingest:** a folder with a damaged file only: all documents still there. With a good one: only the new one.
+- **One change at a time:** during an ingest of 20 files with four workers, a delete, a clear and a second ingest get 409 and the list answers in 26 ms. The ingest ends, and then the delete works.
+- **The page:** [six screenshots](v2/evidence/06-your-documents.png), and driven by script through 25 checks, 200 documents and a window 420 pixels wide among them.
+- **The tests notice:** 23 rules broken one at a time, a test fails or runs into its time limit each time. `test/unit/test_documents.py`, `test/api/test_documents.py`. 270 tests pass.
+- **A mistake while checking:** `run.py` ignores `ORION_DATA_DIR`, so one check wrote three test documents into the index in this checkout's `data/`. They are removed; its other 232 passages are the same as before in text, metadata and vector. The installed app wasn't involved.

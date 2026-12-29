@@ -70,3 +70,8 @@ The numbers R1 to R16 in the tickets are the rows of that review.
 - 2026-12-29, 05: three files outside its list. `run.py` prints the error of an answer, since it is no longer in the text. `backend/running_answers.py` from ticket 04 holds the stop. `pyproject.toml` ends a test run that hangs for 60 seconds.
 - 2026-12-29, 05: Retry and Edit are only offered at the last question. At an older one they replaced the newest exchange by the old question.
 - 2026-12-29, 05: Retry sends the attached files again. Until now it lost them without a word.
+- 2026-12-29, 06: ingests in the background wait for their turn instead of getting 409. The page sends one request per folder, so the second folder would have been refused. A single ingest, a delete and a clear do get 409.
+- 2026-12-29, 06: "Clear existing" keeps the old version of a file that is in the new folder but can't be read, as an ingest without it does.
+- 2026-12-29, 06: the watcher is rewritten, with one list of changed files and one thread. Windows reports a move to another folder as a deletion plus a new file, and a file saved through a temporary one as a deletion plus a rename of a file that was ignored: that removed the document. Moved between two drives, a file is still two documents, the old one with "File not found".
+- 2026-12-29, 06: one new file for the page, `YourDocuments.svelte` beside `+page.svelte`. The sections of that page are tabs, so "above Clear Knowledge Base" is the tab before it.
+- 2026-12-29, 07: Word keeps a hidden `~$name.docx` beside an open file. A folder ingest counts it as a failure. Added to the ticket: such files are left out.

@@ -26,9 +26,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
-from collections.abc import Callable
+import threading
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
 from difflib import SequenceMatcher
@@ -40,7 +43,8 @@ from tqdm import tqdm
 
 # Local imports
 from src.retrieval.embeddings import EmbeddingManager
-from src.retrieval.vector_store import ChromaVectorStore, create_vector_store
+from src.retrieval.vector_store import ChromaVectorStore, create_vector_store, document_id
+from src.retrieval.watchdog import ChangedFile, FileWatcher
 from src.utilities.config import ChunkerType
 from src.utilities.utils import ensure_config, log_debug, log_error, log_info, log_warning
 
@@ -48,6 +52,36 @@ if TYPE_CHECKING:
     from langchain_core.documents import Document
 
     from src.utilities.config import OrionConfig
+
+
+# ========== ONE CHANGE AT A TIME ==========
+class ChangeRunningError(RuntimeError):
+    """The documents are being changed already."""
+
+    def __init__(self) -> None:
+        super().__init__("Another change is running")
+
+
+_changing = threading.Lock()
+
+
+@contextmanager
+def one_change(wait: bool = False) -> Iterator[None]:
+    """
+    Ingesting, deleting and clearing take turns, a whole folder counting as one change.
+
+    Args:
+        wait: Whether to wait for the change that is running
+
+    Raises:
+        ChangeRunningError: If another change is running and this one doesn't wait
+    """
+    if not _changing.acquire(blocking=wait):
+        raise ChangeRunningError()
+    try:
+        yield
+    finally:
+        _changing.release()
 
 
 # ========== CUSTOM DOCUMENT LOADERS ==========
@@ -872,7 +906,7 @@ class DocumentIngestor:
 
     def ingest_file(self, file_path: str | Path) -> tuple[bool, DocumentMetadata, list[str]]:
         """
-        Ingest a single file into the vector store.
+        Ingest a single file, in place of what the index had of it. If it fails, that stays.
 
         Args:
             file_path: Path to file to ingest
@@ -915,31 +949,12 @@ class DocumentIngestor:
             log_debug(f"Generating embeddings for {len(chunk_texts)} chunks", self.config)
             embeddings = self.embedding_manager.encode_batch(chunk_texts)
 
-            # Create metadata for each chunk
-            chunk_metadatas = []
-            for i, chunk in enumerate(chunks):
-                chunk_metadata = self.vector_store.create_document_metadata(
-                    file_path=file_path,
-                    chunk_index=i,
-                    total_chunks=len(chunks),
-                    extra_metadata=chunk.metadata,  # Include any metadata from the Document object
-                )
-                chunk_metadatas.append(chunk_metadata)
-
-            # Generate document IDs
-            doc_ids = [f"{metadata.file_hash}_chunk_{i}" for i in range(len(chunks))]
-
-            # Add to vector store
-            success = self.vector_store.add_documents(
-                documents=chunk_texts,
-                embeddings=embeddings,
-                metadatas=chunk_metadatas,
-                ids=doc_ids,
+            # The hash is from before the file was read: one that changed since counts as changed next time
+            chunk_metadatas = self.vector_store.create_passage_metadata(
+                file_path, metadata.file_hash, from_loader=[chunk.metadata for chunk in chunks]
             )
 
-            if not success:
-                errors.append("Failed to add documents to vector store")
-                return False, metadata, errors
+            self.vector_store.replace_document(file_path, chunk_texts, embeddings, chunk_metadatas)
 
             # Update metadata
             metadata.chunk_count = len(chunks)
@@ -960,6 +975,7 @@ class DocumentIngestor:
         recursive: bool = True,
         max_workers: int = 4,
         skip_existing: bool = False,
+        clear_existing: bool = False,
         progress_callback: Callable[[int, int, str], None] | None = None,
     ) -> IngestionStats:
         """
@@ -969,7 +985,8 @@ class DocumentIngestor:
             directory_path: Path to directory
             recursive: Whether to search recursively
             max_workers: Number of parallel workers
-            skip_existing: Whether to skip files already in vector store
+            skip_existing: Whether to skip files whose present content is in the vector store
+            clear_existing: Whether to remove every document that is not in this directory
             progress_callback: Optional callback(current, total, filename) for progress updates
 
         Returns:
@@ -997,31 +1014,18 @@ class DocumentIngestor:
 
         log_info(f"Found {len(files)} files to ingest from {directory_path}", self.config)
 
+        all_files = files
         stats = IngestionStats(total_files=len(files))
 
         # Optionally skip files already present in the vector store
         if skip_existing:
             try:
-                existing = self.vector_store.get_existing_file_identifiers()
-                existing_hashes = existing.get("hashes", set())
-                existing_paths = existing.get("paths", set())
-
                 filtered_files = []
                 skipped_count = 0
 
                 for f in files:
-                    fpath = Path(f)
-                    resolved = str(fpath.resolve())
-
-                    # Skip if path already exists in vector store
-                    if resolved in existing_paths:
-                        skipped_count += 1
-                        continue
-
-                    # Skip if file content hash matches an existing hash
                     try:
-                        file_hash = self.processor.get_file_hash(fpath)
-                        if file_hash in existing_hashes:
+                        if self.vector_store.holds(f, self.processor.get_file_hash(f)):
                             skipped_count += 1
                             continue
                     except Exception as e:
@@ -1072,6 +1076,9 @@ class DocumentIngestor:
 
                     pbar.update(1)
 
+        if clear_existing:
+            self._clear_all_but(all_files, stats)
+
         stats.processing_time = time.time() - start_time
         stats.total_embeddings = stats.total_chunks  # One embedding per chunk
 
@@ -1082,6 +1089,14 @@ class DocumentIngestor:
         )
 
         return stats
+
+    def _clear_all_but(self, files: list[Path], stats: IngestionStats) -> None:
+        """Clear the index after an ingest, so that one that brings nothing in doesn't leave it empty."""
+        if not stats.successful_files:
+            log_warning("No file could be ingested, so the existing documents stay", self.config)
+            return
+        # A file of this ingest that failed keeps its old version, as without clearing
+        self.vector_store.keep_only(document_id(file) for file in files)
 
     def ingest_knowledge_base(
         self,
@@ -1096,8 +1111,8 @@ class DocumentIngestor:
 
         Args:
             source_path: Path to file or directory
-            clear_existing: Whether to clear existing data first
-            skip_existing: Whether to skip files already in vector store
+            clear_existing: Whether to remove all other documents once the new ones are in
+            skip_existing: Whether to skip files whose present content is in the vector store
             recursive: Whether to search subdirectories
             progress_callback: Optional callback(current, total, filename) for progress updates
 
@@ -1105,10 +1120,6 @@ class DocumentIngestor:
             IngestionStats with results
         """
         source_path = Path(source_path)
-
-        if clear_existing:
-            log_info("Clearing existing knowledge base", self.config)
-            self.vector_store.clear_collection()
 
         if source_path.is_file():
             if progress_callback:
@@ -1123,6 +1134,8 @@ class DocumentIngestor:
                 stats.failed_files = 1
                 for error in errors:
                     stats.add_error(error)
+            if clear_existing:
+                self._clear_all_but([source_path], stats)
             if progress_callback:
                 progress_callback(1, 1, str(source_path))
             return stats
@@ -1131,13 +1144,46 @@ class DocumentIngestor:
             return self.ingest_directory(
                 source_path,
                 recursive=recursive,
-                skip_existing=skip_existing,
+                skip_existing=skip_existing and not clear_existing,
+                clear_existing=clear_existing,
                 progress_callback=progress_callback,
             )
 
         else:
             log_error(f"Path not found: {source_path}", self.config)
             return IngestionStats()
+
+    def follow(self, file: ChangedFile) -> bool:
+        """
+        Bring the index up to date with a changed file from the watcher.
+
+        Args:
+            file: The file, and the paths it may have had before
+
+        Returns:
+            Whether the index changed
+        """
+        if Path(file.path).suffix.lower() not in SUPPORTED_EXTENSIONS:
+            return False
+
+        file_hash = self.processor.get_file_hash(file.path)
+        changed = not self.vector_store.holds(file.path, file_hash)
+        if changed:
+            success, _, errors = self.ingest_file(file.path)
+            if not success:
+                log_error(f"Watchdog ingestion failed: {file.path} - {errors}", self.config)
+                return False
+
+        # A moved file takes the place of its old self. Another one may have the old path by now.
+        moved_from = file.renamed_from | {
+            path
+            for path in self.vector_store.paths_with_content(file_hash)
+            if any(Path(deleted) in (Path(path), *Path(path).parents) for deleted in file.just_deleted)
+        }
+        for path in moved_from:
+            if not os.path.exists(path) and document_id(path) != document_id(file.path):
+                changed = bool(self.vector_store.delete_document(document_id(path))) or changed
+        return changed
 
     def get_ingestion_summary(self) -> dict[str, Any]:
         """Get summary of current vector store state"""
@@ -1151,6 +1197,7 @@ def ingest_documents(
     clear_existing: bool = False,
     skip_existing: bool = False,
     recursive: bool = True,
+    wait: bool = False,
 ) -> IngestionStats:
     """
     Convenience function to ingest documents.
@@ -1158,10 +1205,14 @@ def ingest_documents(
     Args:
         source_path: Path to file or directory to ingest
         config: Optional Orion configuration
-        clear_existing: Whether to clear existing data first
+        clear_existing: Whether to remove all other documents once the new ones are in
+        wait: Whether to wait for another change that is running
 
     Returns:
         IngestionStats with processing results
+
+    Raises:
+        ChangeRunningError: If another change is running and this one doesn't wait
 
     Example:
         # Ingest a single file
@@ -1173,10 +1224,11 @@ def ingest_documents(
         # Clear and re-ingest
         stats = ingest_documents("path/to/kb", clear_existing=True)
     """
-    ingestor = DocumentIngestor(config=config)
-    return ingestor.ingest_knowledge_base(
-        source_path, clear_existing=clear_existing, skip_existing=skip_existing, recursive=recursive
-    )
+    with one_change(wait=wait):
+        ingestor = DocumentIngestor(config=config)
+        return ingestor.ingest_knowledge_base(
+            source_path, clear_existing=clear_existing, skip_existing=skip_existing, recursive=recursive
+        )
 
 
 def get_supported_formats() -> dict[str, str]:
@@ -1198,25 +1250,49 @@ def clear_knowledge_base(config: OrionConfig | None = None) -> bool:
 
     Returns:
         True if successful, False otherwise
+
+    Raises:
+        ChangeRunningError: If another change is running
     """
-    try:
-        vector_store = create_vector_store(config=config)
-        return vector_store.clear_collection()
-    except Exception as e:
-        log_error(f"Failed to clear knowledge base: {e}", config)
-        return False
+    with one_change():
+        try:
+            vector_store = create_vector_store(config=config)
+            return vector_store.clear_collection()
+        except Exception as e:
+            log_error(f"Failed to clear knowledge base: {e}", config)
+            return False
+
+
+def delete_document(document: str, config: OrionConfig | None = None) -> int:
+    """
+    Remove one document from the knowledge base. Its file is not touched.
+
+    Args:
+        document: The id of the document
+        config: Optional Orion configuration
+
+    Returns:
+        The number of its passages, 0 if there is no such document
+
+    Raises:
+        ChangeRunningError: If another change is running
+    """
+    with one_change():
+        return create_vector_store(config=config).delete_document(document)
 
 
 def ingest_with_watchdog(
     watch_paths: list[str] | None = None,
     config: OrionConfig | None = None,
-) -> tuple[DocumentIngestor, Any]:
+    after_change: Callable[[], None] | None = None,
+) -> tuple[DocumentIngestor, FileWatcher]:
     """
     Create ingestor and file watcher for incremental ingestion.
 
     Args:
         watch_paths: List of paths to watch. If None, uses config.watchdog.paths
         config: Optional Orion configuration
+        after_change: Called whenever the watcher changed the index
 
     Returns:
         Tuple of (DocumentIngestor, FileWatcher)
@@ -1229,33 +1305,16 @@ def ingest_with_watchdog(
         # Stop watching
         watcher.stop()
     """
-    from src.retrieval.watchdog import create_file_watcher
-
     config = ensure_config(config)
     ingestor = DocumentIngestor(config=config)
 
-    # Create callbacks for file events
-    def handle_file_change(file_path: str):
-        """Handle file addition or modification"""
-        log_info(f"Ingesting file from watchdog: {file_path}", config)
-        try:
-            success, metadata, errors = ingestor.ingest_file(file_path)
-            if success:
-                log_info(f"Watchdog ingestion successful: {file_path}", config)
-            else:
-                log_error(f"Watchdog ingestion failed: {file_path} - {errors}", config)
-        except Exception as e:
-            log_error(f"Error during watchdog ingestion: {e}", config)
+    def follow(file: ChangedFile) -> None:
+        with one_change(wait=True):
+            changed = ingestor.follow(file)
+        if changed and after_change:
+            after_change()
 
-    # Create watcher with callbacks
-    watcher = create_file_watcher(
-        vector_store=ingestor.vector_store,
-        on_file_added=handle_file_change,
-        on_file_modified=handle_file_change,
-        config=config,
-    )
-
-    # Start watching
+    watcher = FileWatcher(on_change=follow, config=config)
     watcher.start(paths=watch_paths)
 
     return ingestor, watcher
