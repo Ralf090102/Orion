@@ -127,12 +127,7 @@ def initialize_resources():
     logger.info(f"✓ Configuration loaded (version: {_config.version})")
 
     # 2. Initialize session manager with persistence
-    _session_manager = get_session_manager(
-        persist_to_disk=True,
-        storage_dir=_session_storage_dir(),
-        session_expiry_days=7,
-        auto_cleanup=True,
-    )
+    _session_manager = get_session_manager(persist_to_disk=True, storage_dir=_session_storage_dir())
     logger.info("✓ Session manager initialized")
 
     # 3. Pre-warm retriever (optional - can be lazy loaded)
@@ -241,12 +236,7 @@ def get_session_manager_dependency() -> SessionManager:
     global _session_manager
     _session_manager = _get_or_init(
         _session_manager,
-        lambda: get_session_manager(
-            persist_to_disk=True,
-            storage_dir=_session_storage_dir(),
-            session_expiry_days=7,
-            auto_cleanup=True,
-        ),
+        lambda: get_session_manager(persist_to_disk=True, storage_dir=_session_storage_dir()),
         "Session manager service unavailable",
     )
     return _session_manager

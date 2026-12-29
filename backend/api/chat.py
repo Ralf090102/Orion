@@ -33,7 +33,7 @@ from backend.models.chat import (
     UpdateSessionRequest,
 )
 from src.generation.generate import AnswerGenerator
-from src.generation.session_manager import SessionManager
+from src.generation.session_manager import SessionExistsError, SessionManager
 from src.utilities.config import OrionConfig
 from src.utilities.request_context import new_request_id
 
@@ -66,7 +66,7 @@ async def create_session(
         SessionResponse with created session info
 
     Raises:
-        HTTPException: If session creation fails
+        HTTPException: 409 if a session has this ID, 500 if session creation fails
     """
     try:
         logger.info(f"Creating new chat session (custom_id={request.session_id})")
@@ -103,6 +103,8 @@ async def create_session(
             session=session_info,
         )
 
+    except SessionExistsError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
     except Exception as e:
         logger.error(f"Failed to create session: {e}", exc_info=True)
         raise HTTPException(
@@ -262,18 +264,11 @@ async def delete_session(
     try:
         logger.info(f"Deleting session: {session_id}")
 
-        # Check if session exists
-        session = session_manager.get_session(session_id)
-        if not session:
+        if not session_manager.delete_session(session_id):
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Session not found: {session_id}",
             )
-
-        # Delete session
-        session_manager.delete_session(session_id)
-
-        logger.info(f"Deleted session: {session_id}")
 
         return DeleteSessionResponse(
             status="success",
@@ -442,14 +437,7 @@ async def delete_all_sessions(
     try:
         logger.warning("Deleting ALL chat sessions")
 
-        # Get count before deletion
-        sessions = session_manager.list_sessions()
-        count = len(sessions)
-
-        # Delete all sessions
-        session_manager.clear_all_sessions()
-
-        logger.info(f"Deleted {count} sessions")
+        count = session_manager.delete_all_sessions()
 
         return {
             "status": "success",

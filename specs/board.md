@@ -6,8 +6,8 @@
 |---|---|---|---|---|
 | 01-backend-checks | done | none | 1 | [below](#01-backend-checks) |
 | 02-address-and-port | done | 01 | 2 | [below](#02-address-and-port) |
-| 03-chats-kept | building | 02 | 3 | |
-| 04-chats-apart | ready | 03 | 4 | |
+| 03-chats-kept | done | 02 | 3 | [below](#03-chats-kept) |
+| 04-chats-apart | building | 03 | 4 | |
 | 05-stop | ready | 04 | 5 | |
 | 06-documents | ready | 02 | 3 | |
 | 07-ingestion-report | ready | 06 | 4 | |
@@ -40,3 +40,14 @@
 - **Window, normal start:** "Orion is starting…", then [the page](v2/evidence/02-running.png) after 5 seconds, neither message.
 - **Data folder:** nothing changed in the repo's `data/` and `temp/`.
 - 182 tests pass.
+
+### 03-chats-kept
+2026-12-29. Real API processes on temporary folders, chats of 240 messages each, `pre-v2` and v2.
+- **Kept:** a chat idle for two months and its 240 messages are there after two restarts. On `pre-v2` it is gone after the first.
+- **Deleted:** one of two chats, its marker in 11,389 places of the file: on `pre-v2` they all stay, on v2 none does, in any file of the folder. The other chat is the same, row by row, in all four tables.
+- **All:** three renamed chats, with and without a restart in between: 3 deleted, all tables empty. `pre-v2` answers 500, it calls a method that doesn't exist.
+- **Leftovers:** a database written by `pre-v2`, two of three chats deleted there: after one start their markers are gone (11,449 before for the first), the third is the same row by row. The second start leaves the file byte for byte as it is.
+- **A change:** renamed, another title and model: 240 messages. Creating it again: 409.
+- **Failure:** with the database locked, for writing and also for reading: 500, "database is locked", the chat is listed and readable afterwards.
+- **Search** for `cleanup_old_sessions`, `auto_cleanup`, `session_expiry_days`, `INSERT OR REPLACE INTO sessions`: nothing.
+- `test/unit/test_chats_kept_and_deleted.py`, `test/api/test_delete_chats.py`. They fail if the memory is changed before the database.

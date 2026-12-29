@@ -34,6 +34,7 @@ class TestQueryTraceSurvivesDbReload:
         )
 
         sm1 = SessionManager(persist_to_disk=True, storage_dir=tmp_path)
+        sm1.create_session(session_id="sess-1")  # a trace of a chat that is gone would be removed
         sm1.save_query_trace(trace)
 
         # A brand new instance pointed at the same storage dir -- proves
