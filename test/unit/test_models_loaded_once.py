@@ -11,6 +11,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
+import httpx
 import huggingface_hub
 import numpy as np
 import pytest
@@ -25,11 +26,19 @@ from src.retrieval.reranker import Document, RerankerManager
 
 EMBEDDING, RERANKER = "all-MiniLM-L12-v2", "cross-encoder/ms-marco-MiniLM-L-6-v2"
 
+NO_INTERNET = [
+    requests.exceptions.ConnectionError("Failed to resolve 'huggingface.co'"),  # huggingface_hub 0.x
+    httpx.ConnectError("[Errno 11001] getaddrinfo failed"),  # 1.x, which the installer has
+    httpx.ConnectTimeout("timed out"),
+    httpx.RemoteProtocolError("Server disconnected without sending a response."),
+]
+
 
 class Library:
     def __init__(self, cache):
         self.cache = cache
         self.online = True
+        self.no_internet = NO_INTERNET[0]
         self.on_disk = set()
         self.loads = []  # (where from, name)
         self._one_at_a_time = threading.Lock()
@@ -47,7 +56,7 @@ class Library:
 
     def model_info(self, name, **_):
         if not self.online:
-            raise requests.exceptions.ConnectionError("Failed to resolve 'huggingface.co'")
+            raise self.no_internet
         if "/" not in name:  # sentence_transformers adds the first half itself
             raise requests.exceptions.HTTPError("401 Client Error. Repository Not Found")
 
@@ -131,8 +140,9 @@ class TestFromTheDisk:
         assert library.loads == [("internet", EMBEDDING), ("internet", RERANKER)]
 
     @pytest.mark.parametrize("use, name", [(embed, EMBEDDING), (rerank, RERANKER)])
-    def test_without_the_internet_the_error_says_so_and_the_next_try_counts(self, library, config, use, name):
-        library.online = False
+    @pytest.mark.parametrize("error", NO_INTERNET, ids=lambda e: f"{type(e).__module__}.{type(e).__name__}")
+    def test_without_the_internet_the_error_says_so_and_the_next_try_counts(self, library, config, use, name, error):
+        library.online, library.no_internet = False, error
         with pytest.raises(RuntimeError, match=f"(?s){name}.*first start.*internet"):
             use(config)
         library.online = True

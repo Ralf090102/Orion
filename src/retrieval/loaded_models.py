@@ -65,12 +65,15 @@ def _is_complete(name: str, needs: tuple[str, ...]) -> bool:
 
 def _check_connection(name: str) -> None:
     """Without the internet, the download itself fails only after a minute of retries."""
+    import httpx
     import huggingface_hub
     import requests
 
+    # Version 0 of huggingface_hub asks with requests, version 1 with httpx
+    no_connection = (ConnectionError, requests.exceptions.ConnectionError, requests.exceptions.Timeout, httpx.TransportError)
     try:
         huggingface_hub.model_info(name, timeout=10)
-    except (ConnectionError, requests.exceptions.ConnectionError, requests.exceptions.Timeout) as e:
+    except no_connection as e:
         raise RuntimeError(
             f"The model {name} isn't on this computer yet, and huggingface.co can't be reached. "
             "The first start of Orion needs the internet to download it."
