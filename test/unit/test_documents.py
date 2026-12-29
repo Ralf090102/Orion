@@ -8,6 +8,7 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
 
 import chromadb
@@ -254,6 +255,25 @@ def test_clear_existing_with_several_folders(config, folder, first_is):
     assert files(config) == [str(of_the_first), str(second / "good.txt")]
 
 
+@pytest.mark.parametrize("recursive", [True, False])
+@pytest.mark.parametrize("inner_first", [True, False])
+def test_clear_existing_with_a_folder_and_one_inside_it(config, folder, tmp_path, recursive, inner_first):
+    kept = [folder / "above.txt", folder / "sub" / "below.txt"]
+    gone = [folder / "gone.txt", folder / "sub" / "gone.txt", tmp_path / "Old" / "old.txt"]
+    for path in kept + gone:
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(price_list(price=10))
+    ingest_documents(tmp_path, config)
+    for path in gone[:2]:
+        path.unlink()
+
+    paths = [folder / "sub", folder] if inner_first else [folder, folder / "sub"]
+    for path, other in zip(paths, reversed(paths)):
+        ingest_documents(path, config, clear_existing=True, recursive=recursive, together_with=[other])
+
+    assert files(config) == sorted(map(str, kept))
+
+
 def test_clear_existing_reads_every_file_again(config, folder):
     (folder / "prices.txt").write_text(price_list(price=10))
     ingest_documents(folder, config)
@@ -321,12 +341,39 @@ def test_the_watcher_replaces_an_edited_file(watched, config, folder):
     assert not [text for text in texts(config) if "costs 10 euros" in text]
 
 
+def test_the_watcher_leaves_other_files_alone_without_waiting(watched, folder, monkeypatch):
+    """A change would keep the user from adding or removing documents meanwhile."""
+    changes = []
+
+    @contextmanager
+    def counted(wait):
+        changes.append(wait)
+        with one_change(wait=wait):
+            yield
+
+    monkeypatch.setattr("src.core.ingest.one_change", counted)
+    for name in ("server.log", "~$letter.docx", "download.tmp"):
+        (folder / name).write_text("Something else")
+
+    assert watched.until_done() == {"prices.txt"}
+    assert len(changes) == 1  # for the last one, by which until_done() can tell
+
+
 def test_the_watcher_follows_to_another_collection(watched, config, folder):
     config.rag.vectorstore.collection_name = "another"
     create_vector_store(config)
     (folder / "new.txt").write_text(price_list(price=25))
 
     assert watched.until_done() == {"new.txt"}
+
+
+def test_the_watcher_uses_another_metric_in_an_index_that_was_cleared(watched, config, folder):
+    clear_knowledge_base(config)
+    config.rag.vectorstore.distance_metric = "l2"
+    (folder / "new.txt").write_text(price_list(price=25))
+
+    assert watched.until_done() == {"new.txt"}
+    assert create_vector_store(config).distance_metric == "l2"
 
 
 def test_the_watcher_sees_a_file_that_is_saved_by_replacing_it(watched, config, folder):
@@ -423,7 +470,7 @@ def test_the_app_goes_on_while_a_book_is_written_or_removed(config, folder):
 
     assert answers_during(lambda: store.replace_document(*book)) > 40
     assert index(config).count() == count
-    assert answers_during(lambda: store.keep_only([])) > 40
+    assert answers_during(lambda: store.keep_only(lambda _: False)) > 40
     assert index(config).count() == 0
 
 
@@ -441,10 +488,12 @@ def answers_during(work):
     other = threading.Thread(target=answer)
     other.start()
     start = time.perf_counter()
-    work()
+    try:
+        work()
+    finally:
+        done.set()
+        other.join()
     print(f"{answers} answers in {time.perf_counter() - start:.2f} s")
-    done.set()
-    other.join()
     return answers
 
 

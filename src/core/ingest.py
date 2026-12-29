@@ -107,38 +107,35 @@ class PyMuPDFLoader:
         documents = []
 
         try:
-            pdf_document = fitz.open(self.file_path)
+            with fitz.open(self.file_path) as pdf_document:
+                for page_num in range(len(pdf_document)):
+                    page = pdf_document.load_page(page_num)
 
-            for page_num in range(len(pdf_document)):
-                page = pdf_document.load_page(page_num)
+                    # Extract text with better spacing preservation
+                    text = page.get_text("text")
 
-                # Extract text with better spacing preservation
-                text = page.get_text("text")
+                    # If text is empty or very short, try alternative extraction
+                    if not text or len(text.strip()) < 50:
+                        blocks = page.get_text("blocks")
+                        text_blocks = []
+                        for block in blocks:
+                            if len(block) >= 5 and block[4]:
+                                text_blocks.append(block[4])
+                        text = "\n".join(text_blocks)
 
-                # If text is empty or very short, try alternative extraction
-                if not text or len(text.strip()) < 50:
-                    blocks = page.get_text("blocks")
-                    text_blocks = []
-                    for block in blocks:
-                        if len(block) >= 5 and block[4]:
-                            text_blocks.append(block[4])
-                    text = "\n".join(text_blocks)
+                    if text.strip():
+                        doc = Document(
+                            page_content=text,
+                            metadata={
+                                "page": page_num + 1,
+                                "source": self.file_path,
+                                "extraction_method": "pymupdf",
+                            },
+                        )
+                        documents.append(doc)
 
-                if text.strip():
-                    doc = Document(
-                        page_content=text,
-                        metadata={
-                            "page": page_num + 1,
-                            "source": self.file_path,
-                            "extraction_method": "pymupdf",
-                        },
-                    )
-                    documents.append(doc)
-
-            if not documents and pdf_document.is_repaired:
-                raise ValueError("Nothing was left after repairing it")
-
-            pdf_document.close()
+                if not documents and pdf_document.is_repaired:
+                    raise ValueError("Nothing was left after repairing it")
 
         except Exception as e:
             raise Exception(f"Failed to extract text with PyMuPDF: {e}")
@@ -419,6 +416,18 @@ _NOT_TEXT = {".pdf", ".docx", ".pptx", ".xlsx"}
 def _is_office_lock(path: str | Path) -> bool:
     """Whether this is the hidden file that Word, Excel and PowerPoint keep beside an open one."""
     return Path(path).name.startswith("~$")
+
+
+def _is_supported(path: str | Path) -> bool:
+    return Path(path).suffix.lower() in SUPPORTED_EXTENSIONS and not _is_office_lock(path)
+
+
+def _belongs_to(source: str | Path, recursive: bool, file: str) -> bool:
+    """Whether an ingest of this file or folder takes in this file, if it exists."""
+    source, file = os.path.normcase(Path(source).resolve()), os.path.normcase(file)
+    if recursive:
+        return file == source or file.startswith(os.path.join(source, ""))
+    return source in (file, os.path.dirname(file))
 
 
 # ========== DATA STRUCTURES ==========
@@ -796,7 +805,15 @@ class DocumentIngestor:
         # Only now, so that an ingest that brings nothing in doesn't leave the index empty. A file of
         # this ingest that failed keeps its old version, as without clearing.
         if clear_existing and (stats.added or stats.replaced):
-            self.vector_store.keep_only((document_id(file) for file in files), below=together_with)
+            taken_in = {os.path.normcase(Path(file).resolve()) for file in files}
+
+            def is_kept(file: str) -> bool:
+                if os.path.normcase(file) in taken_in:
+                    return True
+                of_another = any(_belongs_to(other, recursive, file) for other in together_with)
+                return of_another and not _belongs_to(source_path, recursive, file)
+
+            self.vector_store.keep_only(is_kept)
 
         stats.processing_time = time.time() - start_time
         log_info(f"Ingestion complete: {stats.message}, in {stats.processing_time:.2f}s", self.config)
@@ -804,7 +821,7 @@ class DocumentIngestor:
 
     def follow(self, file: ChangedFile) -> bool:
         """
-        Bring the index up to date with a changed file from the watcher.
+        Bring the index up to date with a changed file of a supported kind from the watcher.
 
         Args:
             file: The file, and the paths it may have had before
@@ -812,9 +829,6 @@ class DocumentIngestor:
         Returns:
             Whether the index changed
         """
-        if _is_office_lock(file.path) or Path(file.path).suffix.lower() not in SUPPORTED_EXTENSIONS:
-            return False
-
         file_hash = self.processor.get_file_hash(file.path)
         changed = not self.vector_store.holds(file.path, file_hash)
         if changed:
@@ -874,6 +888,7 @@ def ingest_documents(
     """
     with one_change(wait=wait):
         ingestor = DocumentIngestor(config=config)
+        ingestor.vector_store.use_configured_metric()
         return ingestor.ingest_knowledge_base(
             source_path,
             clear_existing=clear_existing,
@@ -909,7 +924,9 @@ def clear_knowledge_base(config: OrionConfig | None = None) -> bool:
     with one_change():
         try:
             vector_store = create_vector_store(config=config)
-            return vector_store.clear_collection()
+            cleared = vector_store.clear_collection()
+            vector_store.use_configured_metric()
+            return cleared
         except Exception as e:
             log_error(f"Failed to clear knowledge base: {e}", config)
             return False
@@ -961,9 +978,13 @@ def ingest_with_watchdog(
     ingestor = DocumentIngestor(config=config)
 
     def follow(file: ChangedFile) -> None:
+        if not _is_supported(file.path):
+            return
         with one_change(wait=True):
             # A new one each time, since the index may have been made anew, or another one is configured now
-            changed = DocumentIngestor(config=config).follow(file)
+            ingestor = DocumentIngestor(config=config)
+            ingestor.vector_store.use_configured_metric()
+            changed = ingestor.follow(file)
         if changed and after_change:
             after_change()
 

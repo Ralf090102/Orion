@@ -274,7 +274,7 @@ def _save_and_use(config: OrionConfig, sections: dict[str, BaseConfig], forget: 
         )
     try:
         before = _read()
-    except (OSError, ValueError):
+    except (FileNotFoundError, ValueError):
         before = {}
     fixed, content = locked(config), {}
     for category, model in _CATEGORIES.items():

@@ -377,6 +377,20 @@ class TestAtTheStart:
         orion.restart()
         assert (orion.get("retrieval.default_k"), orion.get("reranker.batch_size")) == (7, 16)
 
+    def test_a_file_in_use_at_the_moment_of_saving_is_not_replaced(self, orion, held, monkeypatch):
+        """It has a value of which only the file knows: the one that the variable covers."""
+        held.now = False
+        monkeypatch.setenv("ORION_RETRIEVAL_DEFAULT_K", "9")
+        orion.restart()
+
+        held.now = True
+        refused = orion.change("reranker.batch_size", 8)
+        held.now = False
+
+        assert (refused.status_code, orion.get("reranker.batch_size")) == (500, 16)
+        assert "Permission denied" in refused.json()["detail"]
+        assert orion.saved()["retrieval"] == {"default_k": 7}
+
     def test_they_are_read_as_soon_as_the_page_can(self, orion, held, monkeypatch):
         opened = []
         monkeypatch.setattr("backend.api.settings.reset_retriever", lambda: opened.append(True))

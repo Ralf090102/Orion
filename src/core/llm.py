@@ -7,13 +7,9 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from functools import cache
 from threading import Lock
-from typing import TYPE_CHECKING
 
 import httpx
 import ollama
-
-if TYPE_CHECKING:
-    pass
 
 OLLAMA_IS_OFF = "Ollama isn't running. Start it and try again."
 

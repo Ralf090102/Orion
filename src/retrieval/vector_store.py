@@ -7,7 +7,7 @@ import hashlib
 import os
 import threading
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
@@ -218,23 +218,27 @@ class ChromaVectorStore:
         """The one that this index was made with. A changed setting counts for the next one."""
         return (self.collection.metadata or {}).get("hnsw:space", "l2")  # Chroma's own default
 
+    def use_configured_metric(self) -> None:
+        """
+        Make an empty index anew if another metric is configured now. One with documents keeps its own.
+
+        Only within a change (see one_change() in src/core/ingest.py): another one may be about to write into it.
+        """
+        if self.distance_metric != self.vectorstore_config.distance_metric and self.collection.count() == 0:
+            with _opening:
+                self.client.delete_collection(name=self._collection_name)
+                self._get_or_create_collection()
+
     def _get_or_create_collection(self) -> None:
-        """Get existing collection or create a new one, also in place of an empty one with another metric."""
+        """Get existing collection or create a new one."""
         if self.client is None:
             raise RuntimeError("Chroma client not initialized")
 
         try:
             self.collection = self.client.get_collection(name=self._collection_name)
             log_info(f"Retrieved existing collection: {self._collection_name}", config=self.config)
+
         except Exception:
-            self.collection = None
-
-        if self.collection is not None and self.distance_metric != self.vectorstore_config.distance_metric:
-            if self.collection.count() == 0:
-                self.client.delete_collection(name=self._collection_name)
-                self.collection = None
-
-        if self.collection is None:
             try:
                 self.collection = self.client.create_collection(
                     name=self._collection_name,
@@ -456,16 +460,9 @@ class ChromaVectorStore:
         log_info(f"Removed {len(ids)} passages of document {document}", config=self.config)
         return len(ids)
 
-    def keep_only(self, documents: Iterable[str], below: Iterable[str | Path] = ()) -> None:
-        """Remove every passage that doesn't belong to one of these documents, or to one at or below these paths."""
+    def keep_only(self, is_kept: Callable[[str], bool]) -> None:
+        """Remove every passage of the files for whose path this is false."""
         stored = self.collection.get(include=["metadatas"])
-        kept = set(documents)
-        folders = tuple(os.path.join(os.path.normcase(Path(path).resolve()), "") for path in below)
-
-        def is_kept(source_file: str) -> bool:
-            is_below = os.path.join(os.path.normcase(source_file), "").startswith(folders)
-            return is_below or _id_of_stored_path(source_file) in kept
-
         self._delete(
             [
                 passage_id

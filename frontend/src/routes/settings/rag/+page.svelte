@@ -358,7 +358,7 @@
 					{@render field(vectorstore, 'vectorstore', 'persist_directory', 'Persist Directory', { readonly: true, hint: 'The folder of the index' })}
 				</div>
 				<div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-					{@render choice(vectorstore, 'vectorstore', 'distance_metric', 'Distance Metric', { cosine: 'Cosine', l2: 'L2 (Euclidean)', ip: 'Inner Product' }, 'Counts once the knowledge base is cleared and ingested again')}
+					{@render choice(vectorstore, 'vectorstore', 'distance_metric', 'Distance Metric', { cosine: 'Cosine', l2: 'L2 (Euclidean)', ip: 'Inner Product' }, 'Counts after "Clear Knowledge Base", when the documents are ingested again')}
 					{@render field(vectorstore, 'vectorstore', 'batch_size', 'Batch Size', { min: 1, max: 256 })}
 				</div>
 			{/snippet}

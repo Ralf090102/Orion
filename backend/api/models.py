@@ -2,6 +2,7 @@
 Models API endpoints for managing LLM models
 """
 
+import asyncio
 import logging
 
 import ollama
@@ -88,7 +89,7 @@ async def update_model_config(request: UpdateModelRequest, config: OrionConfig =
     """
     try:
         # Check if Ollama is running
-        if not check_ollama_connection():
+        if not await asyncio.to_thread(check_ollama_connection):
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="Ollama service is not running. Please start Ollama first.",
@@ -96,7 +97,7 @@ async def update_model_config(request: UpdateModelRequest, config: OrionConfig =
 
         # Verify the model exists in Ollama
         try:
-            models_response = ollama.list()
+            models_response = await asyncio.to_thread(ollama.list)
             available_models = []
 
             if hasattr(models_response, "models"):

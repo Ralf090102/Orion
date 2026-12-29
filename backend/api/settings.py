@@ -76,7 +76,7 @@ def _change(config: OrionConfig, updates: SettingsUpdateRequest) -> SettingsUpda
     if "vectorstore.collection_name" in changed:
         warnings.append("The documents have to be ingested again into the other collection.")
     if "vectorstore.distance_metric" in changed:
-        warnings.append("The distance metric counts once the knowledge base is cleared and ingested again.")
+        warnings.append('The distance metric counts after "Clear Knowledge Base", when the documents are ingested again.')
     logger.info(f"Settings changed: {', '.join(sorted(changed)) or 'none'}")
 
     settings = _settings(config)

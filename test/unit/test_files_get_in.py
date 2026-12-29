@@ -301,6 +301,8 @@ def test_one_pdf_is_read_at_a_time(folder, ingest, monkeypatch):
         with fitz.open() as pdf:
             pdf.new_page().insert_text((50, 50), f"Page of the book number {number}, long enough to be a passage.")
             pdf.save(folder / f"{number}.pdf")
+            half = pdf.tobytes()[:400]
+    (folder / "half.pdf").write_bytes(half)
     opened, most = [], 0
 
     class Opened(fitz.Document):
@@ -317,5 +319,7 @@ def test_one_pdf_is_read_at_a_time(folder, ingest, monkeypatch):
 
     monkeypatch.setattr(fitz, "open", Opened)
 
-    assert ingest(folder).added == 4
-    assert most == 1
+    stats = ingest(folder)
+
+    assert (stats.added, reason(stats, "half.pdf")) == (4, DAMAGED)
+    assert (most, opened) == (1, [])  # a damaged one is closed too, or its memory is freed at any time
