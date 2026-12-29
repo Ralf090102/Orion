@@ -57,9 +57,7 @@ class TestConfigAndSessionManagerGettersNowRaise503:
 
     def test_get_config_dependency_raises_503_on_build_failure(self, monkeypatch):
         monkeypatch.setattr(deps, "_config", None)
-        monkeypatch.setattr(
-            deps, "_build_config", MagicMock(side_effect=RuntimeError("bad config"))
-        )
+        monkeypatch.setattr(deps, "_build_config", MagicMock(side_effect=RuntimeError("bad config")))
 
         with pytest.raises(HTTPException) as exc_info:
             deps.get_config_dependency()
@@ -69,9 +67,7 @@ class TestConfigAndSessionManagerGettersNowRaise503:
 
     def test_get_session_manager_dependency_raises_503_on_build_failure(self, monkeypatch):
         monkeypatch.setattr(deps, "_session_manager", None)
-        monkeypatch.setattr(
-            deps, "get_session_manager", MagicMock(side_effect=RuntimeError("bad session store"))
-        )
+        monkeypatch.setattr(deps, "get_session_manager", MagicMock(side_effect=RuntimeError("bad session store")))
 
         with pytest.raises(HTTPException) as exc_info:
             deps.get_session_manager_dependency()

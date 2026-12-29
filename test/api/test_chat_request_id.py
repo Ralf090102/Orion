@@ -1,6 +1,6 @@
-"""Feature test: the chat REST endpoints (non-streaming and SSE) mint a
-correlation ID per request and expose it as metadata.request_id in their
-response payloads -- part of the 2026-09-11 /llm-council per-query
+"""Feature test: the chat REST endpoint mints a
+correlation ID per request and exposes it as metadata.request_id in its
+response payload -- part of the 2026-09-11 /llm-council per-query
 correlation-ID decision (see src/utilities/request_context.py, Eru's
 Orion-Roadmap.md). Follows test_rag_stream.py's pattern: a minimal fake
 generator implementing only the interface the endpoint calls, swapped in
@@ -35,7 +35,7 @@ class _FakeChatGenerator:
 
 class _FakeSessionManagerWithSession:
     def get_session(self, session_id):
-        return {"session_id": session_id}  # truthy is all send_message()/event_generator() need
+        return {"session_id": session_id}  # truthy is all send_message() needs
 
 
 @pytest.fixture
@@ -60,22 +60,6 @@ def test_send_message_response_includes_a_request_id(chat_client):
     request_id = response.json()["metadata"]["request_id"]
     assert isinstance(request_id, str) and len(request_id) > 0
     assert generator.last_request_id == request_id
-
-
-@pytest.mark.unit
-def test_send_message_stream_metadata_chunk_includes_a_request_id(chat_client):
-    client, generator = chat_client
-
-    response = client.post("/api/chat/sessions/s1/stream", json={"message": "Hi"})
-
-    assert response.status_code == 200
-    body = response.text
-    assert '"request_id"' in body
-    # generator.last_request_id was set inside the same request; a non-empty
-    # value proves the endpoint minted one and actually passed it through,
-    # not just echoed a hardcoded placeholder.
-    assert generator.last_request_id
-    assert generator.last_request_id in body
 
 
 @pytest.mark.unit

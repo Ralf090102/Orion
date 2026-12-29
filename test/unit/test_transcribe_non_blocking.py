@@ -54,9 +54,7 @@ class TestTranscribeDoesNotBlockEventLoop:
 
         fake_whisper_manager = MagicMock()
         fake_whisper_manager.transcribe.side_effect = blocking_transcribe
-        monkeypatch.setattr(
-            "backend.api.speech.get_whisper_manager", lambda: fake_whisper_manager
-        )
+        monkeypatch.setattr("backend.api.speech.get_whisper_manager", lambda: fake_whisper_manager)
 
         fake_audio = UploadFile(file=io.BytesIO(b"fake audio bytes"), filename="test.webm")
 

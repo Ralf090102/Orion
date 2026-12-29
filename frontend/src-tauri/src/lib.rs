@@ -59,6 +59,7 @@ pub fn run() {
       Ok(())
     })
     .invoke_handler(tauri::generate_handler![
+      commands::get_service_state,
       commands::get_backend_status,
       commands::restart_backend,
       commands::stop_backend,

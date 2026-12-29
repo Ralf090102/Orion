@@ -69,6 +69,8 @@ def configure_logging(level: int = logging.INFO) -> None:
     for the rest of the process."""
     root = logging.getLogger()
     root.setLevel(level)
+    # One line per request to Ollama, and the page's /api/ready makes one every 5 seconds
+    logging.getLogger("httpx").setLevel(logging.WARNING)
     for h in [h for h in root.handlers if getattr(h, _INSTALLED_MARKER, False)]:
         root.removeHandler(h)
 

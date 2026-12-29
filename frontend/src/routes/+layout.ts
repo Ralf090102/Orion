@@ -1,6 +1,6 @@
 import { UrlDependency } from "$lib/types/UrlDependency";
 import type { ConvSidebar } from "$lib/types/ConvSidebar";
-import { BACKEND_URL } from '$lib/utils/backendUrl';
+import { BACKEND_URL, getServiceState } from '$lib/utils/backendUrl';
 import { browser } from '$app/environment';
 
 // The Tauri production build has no Node server behind it (just static files
@@ -14,8 +14,11 @@ export const load = async ({ depends, fetch }) => {
 	depends(UrlDependency.ConversationList);
 
 	// Only fetch from backend in browser context (not during SSR)
-	// During Tauri dev, SSR happens before Python backend is available
-	const shouldFetch = browser;
+	// During Tauri dev, SSR happens before Python backend is available.
+	// In the desktop app, ask the shell first: until its own backend runs,
+	// whoever answers on the port is another program.
+	const service = browser ? await getServiceState() : undefined;
+	const shouldFetch = browser && (!service || service.state === 'running');
 
 	// Load conversations from FastAPI backend
 	let conversations: ConvSidebar[] = [];
@@ -98,6 +101,7 @@ export const load = async ({ depends, fetch }) => {
 	};
 
 	return {
+		service,
 		conversations,
 		models,
 		oldModels: [],

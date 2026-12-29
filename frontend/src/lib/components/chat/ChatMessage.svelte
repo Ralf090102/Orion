@@ -1,5 +1,5 @@
 <script lang="ts">
-	import type { Message } from "$lib/types/Message";
+	import type { Grounding, Message } from "$lib/types/Message";
 	import { tick } from "svelte";
 
 	import { usePublicConfig } from "$lib/utils/PublicConfig.svelte";
@@ -45,6 +45,7 @@
 		alternatives?: Message["id"][];
 		editMsdgId?: Message["id"] | null;
 		isLast?: boolean;
+		canRetry?: boolean;
 		onretry?: (payload: { id: Message["id"]; content?: string }) => void;
 		onshowAlternateMsg?: (payload: { id: Message["id"] }) => void;
 	}
@@ -58,6 +59,7 @@
 		alternatives = [],
 		editMsdgId = $bindable(null),
 		isLast = false,
+		canRetry = true,
 		onretry,
 		onshowAlternateMsg,
 	}: Props = $props();
@@ -117,9 +119,12 @@
 		// 2. Must be the last message
 		// 3. Conversation mode must be enabled
 		// 4. autoTTS setting must be on
+		// 5. There must be something to read, and the user didn't stop it
 		if (
 			message.from === 'assistant' &&
 			isLast &&
+			contentWithoutThink &&
+			!message.stopped &&
 			convoModeState.enabled &&
 			convoModeState.settings.autoTTS
 		) {
@@ -370,6 +375,16 @@
 		message.content.replace(THINK_BLOCK_REGEX, "").trim()
 	);
 
+	const NOT_FROM_DOCUMENTS: Partial<Record<Grounding, string>> = {
+		none: "Not from your documents",
+		empty: "Not from your documents: you haven't added any yet",
+		failed: "Search failed, so this isn't from your documents",
+	};
+	// Under what was written, once the answer has ended
+	let notFromDocuments = $derived(
+		message.grounding && message.content && !(isLast && loading) ? NOT_FROM_DOCUMENTS[message.grounding] : undefined
+	);
+
 	// RAG sources actually retrieved for this message, mapped to the shape
 	// MarkdownRenderer's inline-citation linking expects. Local documents have
 	// no navigable link -- addInlineCitations falls back to a citation-text
@@ -566,6 +581,16 @@
 				{/each}
 			</div>
 
+			{#if message.stopped}
+				<p class="text-xs text-gray-500 dark:text-gray-400">Stopped</p>
+			{/if}
+			{#if message.error}
+				<p class="text-sm text-red-600 dark:text-red-400" role="alert">{message.error}</p>
+			{/if}
+			{#if notFromDocuments}
+				<p data-exclude-from-copy class="text-xs text-gray-500 dark:text-gray-400">{notFromDocuments}</p>
+			{/if}
+
 			{#if !loading && message.sources?.length}
 				<div
 					data-exclude-from-copy
@@ -584,7 +609,7 @@
 			{/if}
 		</div>
 
-		{#if message.routerMetadata || (!loading && message.content)}
+		{#if message.routerMetadata || (!loading && (message.content || message.error))}
 			<div
 				class="absolute -bottom-3.5 {message.routerMetadata && messageInfoWidth > messageWidth
 					? 'left-1 pl-1 lg:pl-7'
@@ -665,16 +690,18 @@
 							<CarbonTextToSpeech />
 						{/if}
 					</button>
-					<button
-						class="btn rounded-sm p-1 text-xs text-gray-400 hover:text-gray-500 focus:ring-0 dark:text-gray-400 dark:hover:text-gray-300"
-						title="Retry"
-						type="button"
-						onclick={() => {
-							onretry?.({ id: message.id });
-						}}
-					>
-						<CarbonRotate360 />
-					</button>
+					{#if canRetry}
+						<button
+							class="btn rounded-sm p-1 text-xs text-gray-400 hover:text-gray-500 focus:ring-0 dark:text-gray-400 dark:hover:text-gray-300"
+							title="Retry"
+							type="button"
+							onclick={() => {
+								onretry?.({ id: message.id });
+							}}
+						>
+							<CarbonRotate360 />
+						</button>
+					{/if}
 					{#if alternatives.length > 1 && editMsdgId === null}
 						<Alternatives
 							{message}
@@ -767,7 +794,18 @@
 						onshowAlternateMsg={(payload) => onshowAlternateMsg?.(payload)}
 					/>
 				{/if}
-				{#if (alternatives.length > 1 && editMsdgId === null) || (!loading && !editMode)}
+				{#if canRetry && !loading && !editMode}
+					{#if isLast}
+						<button
+							class="hidden cursor-pointer items-center gap-1.5 rounded-lg border border-blue-200/80 bg-white/90 px-2.5 py-1 text-xs font-medium text-blue-700 shadow-sm backdrop-blur transition-all group-hover:flex hover:flex hover:border-blue-300 hover:bg-blue-50 hover:text-blue-800 hover:shadow-md dark:border-blue-800/50 dark:bg-gray-900/90 dark:text-blue-300 dark:hover:border-blue-700 dark:hover:bg-blue-950/50 dark:hover:text-blue-200"
+							title="Retry"
+							type="button"
+							onclick={() => onretry?.({ id: message.id })}
+						>
+							<CarbonRotate360 class="size-3" />
+							Retry
+						</button>
+					{/if}
 					<button
 						class="hidden cursor-pointer items-center gap-1.5 rounded-lg border border-blue-200/80 bg-white/90 px-2.5 py-1 text-xs font-medium text-blue-700 shadow-sm backdrop-blur transition-all group-hover:flex hover:flex hover:border-blue-300 hover:bg-blue-50 hover:text-blue-800 hover:shadow-md dark:border-blue-800/50 dark:bg-gray-900/90 dark:text-blue-300 dark:hover:border-blue-700 dark:hover:bg-blue-950/50 dark:hover:text-blue-200"
 						title="Edit message"

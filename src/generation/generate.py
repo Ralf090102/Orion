@@ -3,12 +3,13 @@ import time
 from dataclasses import asdict, dataclass
 from typing import Any
 
-from src.core.llm import OllamaClient
+from src.core.llm import AnswerStoppedError, OllamaClient, Stop
 from src.generation.context_preparer import ContextPreparer, PreparedContext
-from src.generation.prompt_builder import PromptBuilder
+from src.generation.prompt_builder import ConversationMessage, PromptBuilder
 from src.generation.query_classifier import QueryClassifier
 from src.generation.trace import QueryTrace
-from src.retrieval.retriever import OrionRetriever
+from src.retrieval.retriever import EmptyKnowledgeBaseError, OrionRetriever
+from src.retrieval.search import SearchResult
 from src.utilities.config import OrionConfig, TimingBreakdown
 from src.utilities.request_context import new_request_id, request_id_var
 
@@ -28,6 +29,40 @@ class GenerationResult:
     timing: TimingBreakdown | None = None
 
 
+def what_it_rests_on(
+    passages: list[PreparedContext],
+    found: list[SearchResult] | None = None,
+    searched: bool = True,
+    search_error: Exception | None = None,
+    attachment: bool = False,
+) -> dict[str, Any]:
+    """
+    The part of an answer's metadata that says what it rests on. It comes from what goes into the prompt,
+    never from the answer's text.
+
+    `grounding` is the first of these that fits:
+        "documents": passages are in the prompt
+        "attachment": the text of a file that came with the question is
+        "failed": the search raised an error
+        "empty": there are no documents to search
+        "none": the search found nothing
+        "off": there was no search
+    `grounded` is true for "documents" only, and only then there is `reranked`: false if the reranker
+    failed or is off, and the passages are the first ones of the search.
+    """
+    if passages:
+        return {"grounding": "documents", "grounded": True, "reranked": all(result.reranked for result in found or [])}
+    if attachment:
+        grounding = "attachment"
+    elif isinstance(search_error, EmptyKnowledgeBaseError):
+        grounding = "empty"
+    elif search_error:
+        grounding = "failed"
+    else:
+        grounding = "none" if searched else "off"
+    return {"grounding": grounding, "grounded": False}
+
+
 class AnswerGenerator:
     """
     Orchestrates the complete RAG/Chat pipeline.
@@ -41,30 +76,25 @@ class AnswerGenerator:
         - Answer post-processing
     """
 
-    def __init__(self, config: OrionConfig):
+    def __init__(self, config: OrionConfig, retriever: OrionRetriever | None = None):
         """
         Initialize the answer generator.
 
         Args:
             config: Orion configuration
+            retriever: The one to search with. Without it, the generator makes its own.
         """
         self.config = config
         self.generation_config = config.rag.generation
 
         # Initialize components
-        self.retriever = OrionRetriever(config)
-        self.context_preparer = ContextPreparer(
-            similarity_threshold=config.rag.preprocessing.similarity_threshold
-        )
+        self.retriever = retriever or OrionRetriever(config)
+        self.context_preparer = ContextPreparer(similarity_threshold=config.rag.preprocessing.similarity_threshold)
         self.prompt_builder = PromptBuilder(config)
         self.query_classifier = QueryClassifier()
-        self.llm_client = OllamaClient(
-            base_url=config.rag.llm.base_url, timeout=config.rag.llm.timeout
-        )
+        self.llm_client = OllamaClient(base_url=config.rag.llm.base_url, timeout=config.rag.llm.timeout)
 
-        logger.info(
-            f"Initialized AnswerGenerator in {self.generation_config.mode} mode"
-        )
+        logger.info(f"Initialized AnswerGenerator in {self.generation_config.mode} mode")
 
     def generate_rag_response(
         self,
@@ -104,19 +134,16 @@ class AnswerGenerator:
             GenerationResult with answer and sources
         """
         import time
-        
+
         logger.info(f"Generating RAG response for query: {query[:100]}...")
-        
+
         # Initialize timing
         timing = TimingBreakdown()
         overall_start = time.time()
 
         # Classify query type for better prompt adaptation
         classification = self.query_classifier.classify(query)
-        logger.debug(
-            f"Query classified as: {classification.query_type} "
-            f"(confidence: {classification.confidence:.2f})"
-        )
+        logger.debug(f"Query classified as: {classification.query_type} " f"(confidence: {classification.confidence:.2f})")
 
         # Retrieve relevant documents
         k = k or self.config.rag.retrieval.default_k
@@ -137,20 +164,7 @@ class AnswerGenerator:
                 sources=[],
                 query_type=classification.query_type,
                 mode="rag",
-                metadata={"error": str(e), "retrieval_failed": True},
-                rag_triggered=True,
-                timing=timing,
-            )
-
-        if not search_results:
-            logger.warning("No documents retrieved")
-            timing.total_time = time.time() - overall_start
-            return GenerationResult(
-                answer="I couldn't find any relevant information in the knowledge base to answer your question.",
-                sources=[],
-                query_type=classification.query_type,
-                mode="rag",
-                metadata={"no_results": True},
+                metadata={"error": str(e), "retrieval_failed": True, **what_it_rests_on([], search_error=e)},
                 rag_triggered=True,
                 timing=timing,
             )
@@ -171,6 +185,20 @@ class AnswerGenerator:
         max_chunks = self.generation_config.max_context_chunks
         prepared_contexts = prepared_contexts[:max_chunks]
         logger.debug(f"Using {len(prepared_contexts)} prepared contexts")
+        rests_on = what_it_rests_on(prepared_contexts, search_results)
+
+        if not prepared_contexts:
+            logger.warning("No documents retrieved")
+            timing.total_time = time.time() - overall_start
+            return GenerationResult(
+                answer="I couldn't find any relevant information in the knowledge base to answer your question.",
+                sources=[],
+                query_type=classification.query_type,
+                mode="rag",
+                metadata={"no_results": True, **rests_on},
+                rag_triggered=True,
+                timing=timing,
+            )
 
         # Format and surface sources now, ahead of generation -- callers
         # that stream (on_sources set) get them before the LLM call starts,
@@ -183,9 +211,7 @@ class AnswerGenerator:
         # Build RAG prompt with citations
         try:
             prompt_start = time.time()
-            prompt_components = self.prompt_builder.build_rag_prompt(
-                query=query, contexts=prepared_contexts
-            )
+            prompt_components = self.prompt_builder.build_rag_prompt(query=query, contexts=prepared_contexts)
             timing.prompt_building_time = time.time() - prompt_start
         except Exception as e:
             logger.error(f"Prompt building failed: {e}")
@@ -195,7 +221,7 @@ class AnswerGenerator:
                 sources=sources if include_sources else [],
                 query_type=classification.query_type,
                 mode="rag",
-                metadata={"error": str(e), "prompt_building_failed": True},
+                metadata={"error": str(e), "prompt_building_failed": True, **rests_on},
                 rag_triggered=True,
                 timing=timing,
             )
@@ -226,7 +252,7 @@ class AnswerGenerator:
                 sources=sources if include_sources else [],
                 query_type=classification.query_type,
                 mode="rag",
-                metadata={"error": str(e), "llm_generation_failed": True},
+                metadata={"error": str(e), "llm_generation_failed": True, **rests_on},
                 rag_triggered=True,
                 timing=timing,
             )
@@ -241,10 +267,10 @@ class AnswerGenerator:
 
         # Calculate total timing
         timing.total_time = time.time() - overall_start
-        
+
         # Extract citation statistics
         citations_used = self._extract_citations(answer)
-        
+
         # Build metadata
         metadata = {
             "query_type": classification.query_type,
@@ -254,6 +280,7 @@ class AnswerGenerator:
             "citation_numbers": citations_used,
             "total_tokens": prompt_components.total_tokens,
             "llm_model": self.config.rag.llm.model,
+            **rests_on,
         }
 
         logger.info("RAG response generated successfully")
@@ -279,11 +306,15 @@ class AnswerGenerator:
         temperature: float | None = None,
         voice_mode: bool = False,
         request_id: str | None = None,
+        history: list[ConversationMessage] | None = None,
+        stop: Stop | None = None,
+        attachment: bool = False,
     ) -> GenerationResult:
         """
         Generate a conversational chat response.
 
-        This is the stateful mode with conversation history.
+        This is the mode with conversation history. With a session, the history is
+        what the session holds, and the message is saved before anything else.
         RAG retrieval is triggered based on rag_trigger_mode setting or rag_mode parameter.
 
         Args:
@@ -303,9 +334,14 @@ class AnswerGenerator:
                 downstream. Reused as the persisted assistant message's id
                 (see SessionManager.add_message's message_id param) and as
                 the key of the QueryTrace this call assembles and persists.
+            history: The conversation so far, for callers without a session
+            stop: Ends the answer from another thread
+            attachment: Whether the message holds the text of a file
 
         Returns:
-            GenerationResult with answer and optional sources
+            GenerationResult with answer and optional sources. If the answer was stopped or failed,
+            it holds what was written until then, and the metadata has "stopped" or "error".
+            The metadata also says what the answer rests on: see what_it_rests_on().
         """
         logger.info(f"Generating chat response for message: {message[:100]}..." + (" [voice_mode]" if voice_mode else ""))
         request_id = request_id or new_request_id()
@@ -313,40 +349,26 @@ class AnswerGenerator:
         trace = QueryTrace(request_id=request_id, session_id=session_id, query_text=message)
         overall_start = time.time()
         timing = TimingBreakdown()
+        stop = stop or Stop()
 
-        # Load conversation history from session if provided
+        # The question is saved at once, so that it isn't lost with a failed or cut-off answer
         if session_manager and session_id:
-            conversation_messages = session_manager.get_messages(session_id)
-            # Update prompt builder with session history
-            self.prompt_builder.conversation_history = conversation_messages
-            logger.debug(f"Loaded {len(conversation_messages)} messages from session {session_id}")
+            history = session_manager.get_messages(session_id)
+            session_manager.add_message(session_id=session_id, role="user", content=message, tokens=len(message) // 4)
+            logger.debug(f"Loaded {len(history)} messages from session {session_id}")
+        history = history or []
 
         # Classify query type
         classification = self.query_classifier.classify(message)
 
         # Determine if RAG retrieval is needed
-        # Use rag_mode parameter if provided, otherwise use config setting
-        if rag_mode:
-            # Temporarily override config for this request
-            original_rag_mode = self.generation_config.rag_trigger_mode
-            self.generation_config.rag_trigger_mode = rag_mode
-            should_retrieve = self.prompt_builder.should_retrieve_rag(message)
-            self.generation_config.rag_trigger_mode = original_rag_mode
-        else:
-            should_retrieve = self.prompt_builder.should_retrieve_rag(message)
-        
-        logger.debug(f"RAG retrieval needed: {should_retrieve} (mode={rag_mode or self.generation_config.rag_trigger_mode})")
+        rag_mode = rag_mode or self.generation_config.rag_trigger_mode
+        should_retrieve = not stop.requested and self.prompt_builder.should_retrieve_rag(message, rag_mode)
+        logger.debug(f"RAG retrieval needed: {should_retrieve} (mode={rag_mode})")
 
         prepared_contexts = []
         search_results = []
-        # Distinct from should_retrieve (whether retrieval was attempted) --
-        # this tracks whether an attempted retrieval actually failed, so the
-        # two are never conflated in metadata below: "RAG wasn't needed" and
-        # "RAG was needed but silently failed" used to look identical to any
-        # caller, which is exactly what made an empty/misconfigured
-        # knowledge base indistinguishable from working-as-intended chat.
-        rag_retrieval_failed = False
-        rag_retrieval_error: str | None = None
+        search_error: Exception | None = None
 
         # Retrieve documents if needed
         if should_retrieve:
@@ -383,185 +405,69 @@ class AnswerGenerator:
                     )
                     logger.info(f"Retrieved and prepared {len(prepared_contexts)} contexts for chat")
             except Exception as e:
-                # Chat mode keeps answering conversationally without context
-                # on a retrieval failure -- that's the correct degrade-
-                # gracefully design here (unlike explicit RAG mode, which
-                # returns a visible error/no-results answer instead, see
-                # generate_rag_response() above). But silently continuing
-                # used to leave zero trace anywhere that retrieval was even
-                # attempted, let alone that it failed -- e.g. an empty
-                # knowledge base (_check_knowledge_base()'s ValueError) was
-                # completely indistinguishable from RAG legitimately not
-                # being needed. Log loud and record it in metadata instead,
-                # so the failure is at least diagnosable.
+                # The chat goes on without the documents, and the metadata, the prompt and the page say so
                 logger.error(f"RAG retrieval in chat mode failed: {e}", exc_info=True)
-                rag_retrieval_failed = True
-                rag_retrieval_error = str(e)
+                search_error = e
                 trace.rag_retrieval_failed = True
-                trace.rag_retrieval_error = rag_retrieval_error
-                # Continue without RAG context
+                trace.rag_retrieval_error = str(e)
 
-        # Build chat prompt (with or without RAG context)
+        rests_on = what_it_rests_on(prepared_contexts, search_results, should_retrieve, search_error, attachment)
+
+        # Build the prompt (with or without RAG context) and ask the LLM
+        written: list[str] = []
+        ending: dict[str, Any] = {}  # why the answer isn't complete
+        prompt_tokens = 0
+
+        def write(word: str) -> None:
+            written.append(word)
+            if on_token:
+                on_token(word)
+
         try:
-            prompt_start = time.time()
+            step_start = time.time()
             prompt_components = self.prompt_builder.build_chat_prompt(
                 query=message,
                 contexts=prepared_contexts if prepared_contexts else None,
+                history=history,
                 voice_mode=voice_mode,
+                grounding=rests_on["grounding"],
             )
-            timing.prompt_building_time = time.time() - prompt_start
-        except Exception as e:
-            logger.error(f"Chat prompt building failed: {e}")
-            timing.total_time = time.time() - overall_start
-            error_answer = f"I encountered an error while preparing the response: {str(e)}"
+            prompt_tokens = prompt_components.total_tokens
+            timing.prompt_building_time = time.time() - step_start
 
-            # Mirrors the LLM-generation-failure branch below: an early
-            # return here used to skip message/trace persistence entirely,
-            # so a prompt-building failure (e.g. a template or context-
-            # length error) left no record anywhere -- not the user's
-            # message, not even that anything was attempted. See that
-            # branch's comment for the full history of this bug class.
-            if session_manager and session_id:
-                session_manager.add_message(
-                    session_id=session_id,
-                    role="user",
-                    content=message,
-                    tokens=len(message) // 4,
-                )
-                session_manager.add_message(
-                    session_id=session_id,
-                    role="assistant",
-                    content=error_answer,
-                    tokens=len(error_answer) // 4,
-                    model=self.config.rag.llm.model,
-                    rag_triggered=False,
-                    processing_time_ms=int(timing.total_time * 1000),
-                    metadata={"error": str(e), "prompt_building_failed": True, "request_id": request_id},
-                    message_id=request_id,
-                )
-                logger.debug(f"Stored failed-generation messages in session {session_id}")
-
-                # Retrieval (if it ran) already succeeded by this point -- the
-                # trace still has real retrieval/context data worth
-                # persisting for diagnosis, same reasoning as the
-                # LLM-failure branch below. rag_retrieval_triggered must be
-                # set explicitly here too (not just on the success path) --
-                # found live: without it, a real successful retrieval
-                # followed by a downstream failure still showed
-                # rag_retrieval_triggered=false in the persisted trace,
-                # despite retrieved/fused/reranked/mmr/context_chunks all
-                # being genuinely populated.
-                trace.rag_retrieval_triggered = should_retrieve
-                trace.model = self.config.rag.llm.model
-                trace.timing = asdict(timing)
-                session_manager.save_query_trace(trace)
-
-            return GenerationResult(
-                answer=error_answer,
-                sources=[],
-                query_type=classification.query_type,
-                mode="chat",
-                metadata={"error": str(e), "prompt_building_failed": True, "request_id": request_id},
-                rag_triggered=False,
-                timing=timing,
-            )
-
-        # Convert to Ollama message format
-        messages = prompt_components.to_messages()
-
-        # Generate answer using LLM
-        logger.debug("Calling LLM for chat generation" + (" [voice_mode: brief response]" if voice_mode else ""))
-        try:
-            llm_start = time.time()
-            
-            # Use temperature override if provided
-            llm_temperature = temperature if temperature is not None else self.config.rag.llm.temperature
-            
             # In voice mode, limit max_tokens for faster, more concise responses
-            if voice_mode:
-                llm_max_tokens = self.config.conversation_mode.brief_response_max_tokens
-                logger.debug(f"Voice mode: limiting max_tokens to {llm_max_tokens}")
-            else:
-                llm_max_tokens = self.config.rag.llm.max_tokens
-            
-            response = self.llm_client.generate(
-                messages=messages,
-                model=self.config.rag.llm.model,
-                temperature=llm_temperature,
-                top_p=self.config.rag.llm.top_p,
-                max_tokens=llm_max_tokens,
-                stream=stream,
-                on_token=on_token,
-            )
-            timing.llm_generation_time = time.time() - llm_start
+            llm = self.config.rag.llm
+            max_tokens = self.config.conversation_mode.brief_response_max_tokens if voice_mode else llm.max_tokens
+            logger.debug(f"Calling LLM for chat generation (max_tokens={max_tokens})")
+            step_start = time.time()
+            try:
+                response = self.llm_client.generate(
+                    messages=prompt_components.to_messages(),
+                    model=llm.model,
+                    temperature=temperature if temperature is not None else llm.temperature,
+                    top_p=llm.top_p,
+                    max_tokens=max_tokens,
+                    stream=stream,
+                    on_token=write,
+                    stop=stop,
+                )
+            finally:
+                timing.llm_generation_time = time.time() - step_start
+            answer = response.get("message", {}).get("content", "").strip()
+        except AnswerStoppedError:
+            answer = "".join(written).strip()
+            ending = {"stopped": True}
         except Exception as e:
-            logger.error(f"LLM generation failed: {e}")
-            timing.llm_generation_time = time.time() - llm_start
-            timing.total_time = time.time() - overall_start
-            error_answer = f"I encountered an error while generating the response: {str(e)}"
-
-            # This early return used to skip the "store messages in session"
-            # block entirely (it only runs after this try/except, on the
-            # success path below) -- so a failed generation (e.g. a real
-            # Ollama error like "model requires more system memory") left
-            # *no trace at all* in the session: not the user's message, not
-            # even an error note. Reopening the conversation later showed it
-            # as if nothing had ever been sent. Persist both sides here too,
-            # mirroring the success path, so the history is honest about
-            # what was actually asked and that it failed.
-            if session_manager and session_id:
-                session_manager.add_message(
-                    session_id=session_id,
-                    role="user",
-                    content=message,
-                    tokens=len(message) // 4,
-                )
-                session_manager.add_message(
-                    session_id=session_id,
-                    role="assistant",
-                    content=error_answer,
-                    tokens=len(error_answer) // 4,
-                    model=self.config.rag.llm.model,
-                    rag_triggered=False,
-                    processing_time_ms=int(timing.total_time * 1000),
-                    metadata={"error": str(e), "llm_generation_failed": True, "request_id": request_id},
-                    message_id=request_id,
-                )
-                logger.debug(f"Stored failed-generation messages in session {session_id}")
-
-                # Retrieval (if it ran) already succeeded by this point -- the
-                # LLM call is what failed -- so the trace still has real
-                # retrieval/context data worth persisting for diagnosis.
-                # rag_retrieval_triggered must be set explicitly here too --
-                # found live: a real successful retrieval followed by a
-                # downstream LLM failure still showed
-                # rag_retrieval_triggered=false in the persisted trace
-                # otherwise, despite retrieved/fused/reranked/mmr/
-                # context_chunks all being genuinely populated.
-                trace.rag_retrieval_triggered = should_retrieve
-                trace.model = self.config.rag.llm.model
-                trace.timing = asdict(timing)
-                session_manager.save_query_trace(trace)
-
-            return GenerationResult(
-                answer=error_answer,
-                sources=[],
-                query_type=classification.query_type,
-                mode="chat",
-                metadata={"error": str(e), "llm_generation_failed": True, "request_id": request_id},
-                rag_triggered=False,
-                timing=timing,
-            )
-
-        answer = response.get("message", {}).get("content", "").strip()
+            logger.error(f"The chat answer failed: {e}")
+            answer = "".join(written).strip()
+            ending = {"error": str(e)}
 
         # Estimate token counts (simple approximation: ~4 chars per token)
-        user_tokens = len(message) // 4
         assistant_tokens = len(answer) // 4
 
         # Format sources if RAG was used
         sources = []
-        if include_sources and prepared_contexts:
+        if include_sources and prepared_contexts and answer:
             sources = self._format_sources(prepared_contexts)
 
         # Calculate total timing
@@ -572,14 +478,16 @@ class AnswerGenerator:
             "request_id": request_id,
             "query_type": classification.query_type,
             "rag_retrieval_triggered": should_retrieve,
-            "rag_retrieval_failed": rag_retrieval_failed,
+            "rag_retrieval_failed": search_error is not None,
             "num_contexts_used": len(prepared_contexts),
-            "conversation_turns": len(self.prompt_builder.conversation_history) // 2,
-            "total_tokens": prompt_components.total_tokens,
+            "conversation_turns": len(history) // 2,
+            "total_tokens": prompt_tokens,
             "llm_model": self.config.rag.llm.model,
+            **rests_on,
+            **ending,
         }
-        if rag_retrieval_failed:
-            metadata["rag_retrieval_error"] = rag_retrieval_error
+        if search_error:
+            metadata["rag_retrieval_error"] = str(search_error)
 
         # Finalize the trace alongside metadata -- same information, two
         # destinations: metadata is the small per-message summary already
@@ -589,16 +497,9 @@ class AnswerGenerator:
         trace.model = self.config.rag.llm.model
         trace.timing = asdict(timing)
 
-        # Store messages in session if session_manager provided
-        if session_manager and session_id:
-            # Store user message
-            session_manager.add_message(
-                session_id=session_id,
-                role="user",
-                content=message,
-                tokens=user_tokens,
-            )
-
+        # A failed answer is stored too, even without a word: what was asked and that it failed must
+        # still be there after a reload. The error stays out of the text, and so out of the history.
+        if session_manager and session_id and (answer or not ending.get("stopped")):
             # Store assistant message with metadata. Reuses request_id as
             # this message's id (see SessionManager.add_message) -- one
             # request = one chat turn = exactly one assistant message row,
@@ -618,15 +519,12 @@ class AnswerGenerator:
                 sources=sources if should_retrieve and sources else None,
                 message_id=request_id,
             )
-            logger.debug(f"Stored messages in session {session_id}")
+            logger.debug(f"Stored the answer in session {session_id}")
+        if session_manager and session_id:
             session_manager.save_query_trace(trace)
-        else:
-            # Fallback to prompt builder history (old behavior)
-            self.prompt_builder.add_to_history(role="user", content=message)
-            self.prompt_builder.add_to_history(role="assistant", content=answer)
 
-        logger.info("Chat response generated successfully")
-        
+        logger.info("Chat answer " + ("stopped" if "stopped" in ending else "failed" if ending else "complete"))
+
         return GenerationResult(
             answer=answer,
             sources=sources,
@@ -637,9 +535,7 @@ class AnswerGenerator:
             timing=timing,
         )
 
-    def generate(
-        self, query: str, mode: str | None = None, **kwargs
-    ) -> GenerationResult:
+    def generate(self, query: str, mode: str | None = None, **kwargs) -> GenerationResult:
         """
         Generate a response using the configured or specified mode.
 
@@ -660,38 +556,24 @@ class AnswerGenerator:
         else:
             raise ValueError(f"Invalid generation mode: {mode}. Must be 'rag' or 'chat'")
 
-    def clear_conversation(self) -> None:
-        """Clear conversation history (for chat mode)."""
-        self.prompt_builder.clear_history()
-        logger.info("Conversation history cleared")
-
-    def get_conversation_summary(self) -> dict[str, Any]:
-        """
-        Get summary of current conversation.
-
-        Returns:
-            Dictionary with conversation statistics
-        """
-        return self.prompt_builder.get_history_summary()
-
     def _extract_citations(self, text: str) -> list[int]:
         """
         Extract citation numbers from text.
-        
+
         Finds all citations in format [1], [2], etc.
-        
+
         Args:
             text: Text containing citations
-            
+
         Returns:
             List of citation indices (as integers)
         """
         import re
-        
+
         # Match [1], [2], [3], etc.
-        pattern = r'\[(\d+)\]'
+        pattern = r"\[(\d+)\]"
         matches = re.findall(pattern, text)
-        
+
         # Convert to integers and deduplicate while preserving order
         seen = set()
         citations = []
@@ -700,56 +582,49 @@ class AnswerGenerator:
             if num not in seen:
                 citations.append(num)
                 seen.add(num)
-        
+
         return citations
-    
-    def _validate_citations(
-        self, answer: str, num_sources: int
-    ) -> tuple[str, list[int]]:
+
+    def _validate_citations(self, answer: str, num_sources: int) -> tuple[str, list[int]]:
         """
         Validate and clean citations in the answer.
-        
+
         Removes citations that reference non-existent sources.
-        
+
         Args:
             answer: Answer text with citations
             num_sources: Number of available sources
-            
+
         Returns:
             Tuple of (cleaned_answer, list_of_invalid_citations)
         """
         import re
-        
+
         # Extract all citations
         citations = self._extract_citations(answer)
-        
+
         # Find invalid citations (beyond available sources)
         invalid = [c for c in citations if c > num_sources or c < 1]
-        
+
         if not invalid:
             return answer, []
-        
+
         # Remove invalid citations
         cleaned = answer
         for citation_num in invalid:
             # Remove [N] where N is invalid
-            pattern = rf'\[{citation_num}\]'
-            cleaned = re.sub(pattern, '', cleaned)
-        
+            pattern = rf"\[{citation_num}\]"
+            cleaned = re.sub(pattern, "", cleaned)
+
         # Clean up any double spaces created by removal
-        cleaned = re.sub(r'\s+', ' ', cleaned)
+        cleaned = re.sub(r"\s+", " ", cleaned)
         cleaned = cleaned.strip()
-        
-        logger.warning(
-            f"Removed {len(invalid)} invalid citation(s): {invalid}. "
-            f"Only {num_sources} source(s) available."
-        )
-        
+
+        logger.warning(f"Removed {len(invalid)} invalid citation(s): {invalid}. " f"Only {num_sources} source(s) available.")
+
         return cleaned, invalid
-    
-    def _expand_citations(
-        self, answer: str, contexts: list[PreparedContext]
-    ) -> str:
+
+    def _expand_citations(self, answer: str, contexts: list[PreparedContext]) -> str:
         """
         Replace numeric citations with full citation text.
 
@@ -771,15 +646,13 @@ class AnswerGenerator:
             citation_text = ctx.citation_text or ctx.normalized_source_file or ctx.source_file or "Unknown"
 
             # Replace [N] with (citation text)
-            pattern = rf'\[{idx}\]'
-            replacement = f'({citation_text})'
+            pattern = rf"\[{idx}\]"
+            replacement = f"({citation_text})"
             expanded = re.sub(pattern, replacement, expanded)
 
         return expanded
 
-    def _post_process_answer(
-        self, answer: str, contexts: list[PreparedContext]
-    ) -> str:
+    def _post_process_answer(self, answer: str, contexts: list[PreparedContext]) -> str:
         """
         Post-process the generated answer.
 
@@ -796,21 +669,21 @@ class AnswerGenerator:
             Cleaned answer
         """
         answer = answer.strip()
-        
+
         # Validate citations if enabled
         if self.generation_config.validate_citations:
             answer, invalid_citations = self._validate_citations(answer, len(contexts))
-            
+
             # Log invalid citations in metadata if any were found
             if invalid_citations:
                 logger.debug(f"Removed invalid citations: {invalid_citations}")
-        
+
         # Expand citations if enabled
         if self.generation_config.expand_citations:
             answer = self._expand_citations(answer, contexts)
 
         # Remove any trailing incomplete sentences
-        if answer and not answer[-1] in ".!?\"'":
+        if answer and answer[-1] not in ".!?\"'":
             # Find last complete sentence
             for delimiter in [". ", "! ", "? "]:
                 last_idx = answer.rfind(delimiter)

@@ -6,7 +6,7 @@ Request/response models for chat sessions, messages, and conversational AI.
 
 from datetime import datetime
 from enum import Enum
-from typing import Any, Optional
+from typing import Any
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field, field_validator
 class CreateSessionRequest(BaseModel):
     """Request model for creating a new chat session."""
 
-    session_id: Optional[str] = Field(
+    session_id: str | None = Field(
         default=None,
         description="Optional custom session ID (auto-generated if None)",
     )
@@ -39,11 +39,11 @@ class CreateSessionRequest(BaseModel):
 class UpdateSessionRequest(BaseModel):
     """Request model for updating session metadata."""
 
-    title: Optional[str] = Field(
+    title: str | None = Field(
         default=None,
         description="Session title/name",
     )
-    metadata: Optional[dict[str, Any]] = Field(
+    metadata: dict[str, Any] | None = Field(
         default=None,
         description="Additional metadata to merge (title will be added to this)",
     )
@@ -152,6 +152,7 @@ class DeleteSessionResponse(BaseModel):
 # ========== INPUT TYPE ENUM ==========
 class InputType(str, Enum):
     """How the message was created."""
+
     TEXT = "text"
     VOICE = "voice"
 
@@ -165,12 +166,12 @@ class Message(BaseModel):
         description="Message role (user or assistant)",
         pattern="^(user|assistant)$",
     )
-    content: str = Field(..., min_length=1, description="Message content")
+    content: str = Field(..., description="Message content. Empty for an answer that failed before its first word")
     tokens: int = Field(default=0, description="Token count (estimated)")
     timestamp: str = Field(..., description="Message timestamp (ISO format)")
-    
+
     # Voice/Conversation mode fields
-    input_type: Optional[InputType] = Field(
+    input_type: InputType | None = Field(
         default=InputType.TEXT,
         description="How the message was created (text or voice)",
     )
@@ -183,6 +184,14 @@ class Message(BaseModel):
         description="RAG source citations for this message, if any (empty for user messages "
         "or assistant messages that didn't use retrieval)",
     )
+    grounding: str | None = Field(
+        default=None,
+        description="What an answer rests on: documents, attachment, failed (the search), empty (no documents to "
+        "search), none (nothing found) or off (no search). Null for questions, and for answers from before v2",
+    )
+    grounded: bool | None = Field(default=None, description="Whether the answer rests on the user's documents")
+    stopped: bool = Field(default=False, description="Whether the user stopped this answer")
+    error: str | None = Field(default=None, description="Why this answer failed. The content is what was written before")
 
     class Config:
         json_schema_extra = {
@@ -206,7 +215,7 @@ class ChatRequest(BaseModel):
         description="User message content",
         examples=["What is machine learning?"],
     )
-    rag_mode: Optional[str] = Field(
+    rag_mode: str | None = Field(
         default=None,
         description="RAG trigger mode: always/auto/manual/never (uses config default if None)",
         pattern="^(always|auto|manual|never)?$",
@@ -215,7 +224,7 @@ class ChatRequest(BaseModel):
         default=False,
         description="Include source citations when RAG is triggered",
     )
-    temperature: Optional[float] = Field(
+    temperature: float | None = Field(
         default=None,
         ge=0.0,
         le=2.0,
@@ -288,6 +297,7 @@ class MessageHistoryResponse(BaseModel):
     messages: list[Message] = Field(..., description="List of messages")
     total_messages: int = Field(..., description="Total number of messages")
     total_tokens: int = Field(default=0, description="Total tokens across all messages")
+    answering: bool = Field(default=False, description="Whether the last question is being answered right now")
 
     class Config:
         json_schema_extra = {
@@ -313,57 +323,11 @@ class MessageHistoryResponse(BaseModel):
         }
 
 
-# ========== STREAMING MODELS ==========
-class ChatStreamChunk(BaseModel):
-    """Model for streaming chat chunks."""
-
-    type: str = Field(
-        ...,
-        description="Chunk type (token, source, metadata, done)",
-        examples=["token", "source", "metadata", "done"],
-    )
-    content: Optional[str] = Field(
-        default=None,
-        description="Content (for token chunks)",
-    )
-    data: Optional[dict[str, Any]] = Field(
-        default=None,
-        description="Data payload (for source/metadata/done chunks)",
-    )
-
-    class Config:
-        json_schema_extra = {
-            "examples": [
-                {
-                    "type": "token",
-                    "content": "Machine",
-                    "data": None,
-                },
-                {
-                    "type": "metadata",
-                    "content": None,
-                    "data": {
-                        "rag_triggered": True,
-                        "query_type": "factual",
-                    },
-                },
-                {
-                    "type": "done",
-                    "content": None,
-                    "data": {
-                        "processing_time": 1.234,
-                        "total_tokens": 45,
-                    },
-                },
-            ]
-        }
-
-
 # ========== WEBSOCKET MODELS ==========
 class WebSocketChatOptions(BaseModel):
     """Options for WebSocket chat messages (passed in 'data' field)."""
-    
-    rag_mode: Optional[str] = Field(
+
+    rag_mode: str | None = Field(
         default=None,
         description="RAG trigger mode: always/auto/manual/never",
     )
@@ -371,7 +335,7 @@ class WebSocketChatOptions(BaseModel):
         default=False,
         description="Include source citations when RAG is triggered",
     )
-    temperature: Optional[float] = Field(
+    temperature: float | None = Field(
         default=None,
         description="LLM temperature (0.0-2.0)",
     )
@@ -383,7 +347,7 @@ class WebSocketChatOptions(BaseModel):
         default=True,
         description="Skip RAG pipeline entirely for faster responses (conversation mode)",
     )
-    input_type: Optional[InputType] = Field(
+    input_type: InputType | None = Field(
         default=InputType.TEXT,
         description="How the message was created (text or voice)",
     )
@@ -413,13 +377,17 @@ class WebSocketMessage(BaseModel):
         description="Message type (message, error, ping, pong)",
         examples=["message", "error", "ping"],
     )
-    content: Optional[str] = Field(
+    content: str | None = Field(
         default=None,
         description="Message content (for 'message' type)",
     )
-    data: Optional[dict[str, Any]] = Field(
+    data: dict[str, Any] | None = Field(
         default=None,
         description="Additional data (options for incoming, metadata for outgoing)",
+    )
+    request_id: str | None = Field(
+        default=None,
+        description="The answer this belongs to (outgoing: started, token, sources, metadata, done, error)",
     )
 
     class Config:
@@ -461,7 +429,7 @@ class ConversationSummary(BaseModel):
     user_messages: int = Field(..., description="Number of user messages")
     assistant_messages: int = Field(..., description="Number of assistant messages")
     total_tokens: int = Field(default=0, description="Total tokens used")
-    duration: Optional[float] = Field(
+    duration: float | None = Field(
         default=None,
         description="Conversation duration in seconds",
     )

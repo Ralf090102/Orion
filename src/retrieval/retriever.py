@@ -30,6 +30,14 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+class EmptyKnowledgeBaseError(ValueError):
+    """There is nothing to search yet."""
+
+
+class NoRerankerError(RuntimeError):
+    """The search works, but the reranker doesn't."""
+
+
 class OrionRetriever:
     """
     High-level document retriever for Orion.
@@ -38,7 +46,7 @@ class OrionRetriever:
     Orion retrieval pipeline: search → rerank → MMR → format results.
     """
 
-    def __init__(self, config: Optional[OrionConfig] = None):
+    def __init__(self, config: OrionConfig | None = None):
         """
         Initialize the Orion retriever.
 
@@ -55,8 +63,9 @@ class OrionRetriever:
         # (via .query()/.get_status()) and the background warm-up thread
         # backend/dependencies.py kicks off right after startup (see
         # warm_up_retriever_background()) -- without this, both could pass
-        # the `if self._initialized` check before either finishes and end up
-        # loading the embedding/reranker models twice concurrently.
+        # the `if self._initialized` check before either finishes and make
+        # the store and the searchers twice. The models have a lock of their
+        # own, in loaded_models.py.
         self._init_lock = threading.Lock()
 
     def _initialize_components(self):
@@ -90,6 +99,21 @@ class OrionRetriever:
                 log_error(f"Failed to initialize retriever components: {e}", config=self.config)
                 raise
 
+    def warm_up(self) -> None:
+        """
+        Load what the first question would have to load.
+
+        Raises:
+            NoRerankerError: If only the reranker can't be loaded. The search works without it.
+            Exception: Whatever else went wrong. Then the search doesn't work.
+        """
+        self._initialize_components()
+        if self.config.rag.retrieval.enable_reranking:
+            try:
+                self._reranker.load_model()
+            except Exception as e:
+                raise NoRerankerError(str(e)) from e
+
     def _check_knowledge_base(self) -> int:
         """
         Check if the knowledge base has documents.
@@ -98,23 +122,18 @@ class OrionRetriever:
             Number of documents in the knowledge base.
 
         Raises:
-            ValueError: If no documents are found.
+            EmptyKnowledgeBaseError: If no documents are found.
         """
         stats = self._vector_store.get_collection_stats()
         doc_count = stats.get("document_count", 0)
 
         if doc_count == 0:
-            raise ValueError(
-                "No documents found in knowledge base. "
-                "Please run ingestion first."
-            )
+            raise EmptyKnowledgeBaseError("No documents found in knowledge base. Please run ingestion first.")
 
         log_info(f"Found {doc_count} documents in knowledge base", config=self.config)
         return doc_count
 
-    def _perform_search(
-        self, query: str, k: int, search_type: str, trace: Optional["QueryTrace"] = None
-    ) -> list[SearchResult]:
+    def _perform_search(self, query: str, k: int, search_type: str, trace: Optional["QueryTrace"] = None) -> list[SearchResult]:
         """
         Perform the initial search (semantic or hybrid).
 
@@ -146,8 +165,7 @@ class OrionRetriever:
                     for i, r in enumerate(results)
                 )
                 trace.fused.extend(
-                    {"document_id": r.document_id, "score": r.score, "search_type": r.search_type}
-                    for r in results
+                    {"document_id": r.document_id, "score": r.score, "search_type": r.search_type} for r in results
                 )
             return results
 
@@ -167,9 +185,7 @@ class OrionRetriever:
         else:
             raise ValueError(f"Unsupported search type: {search_type}. Use 'semantic' or 'hybrid'.")
 
-    def _apply_reranking(
-        self, query: str, results: list[SearchResult], k: int
-    ) -> list[SearchResult]:
+    def _apply_reranking(self, query: str, results: list[SearchResult], k: int) -> list[SearchResult]:
         """
         Apply reranking to search results.
 
@@ -179,7 +195,8 @@ class OrionRetriever:
             k: Number of top results to return
 
         Returns:
-            Reranked search results
+            Reranked search results. If the reranker fails, the first k results as the search ranked them:
+            their search_type then doesn't say "reranked".
         """
         if not results:
             return results
@@ -187,16 +204,15 @@ class OrionRetriever:
         # Convert SearchResult objects to Document objects for reranking
         docs_to_rerank = []
         for result in results:
-            doc = Document(
-                content=result.content,
-                metadata=result.metadata,
-                score=result.score,
-                doc_id=result.document_id
-            )
+            doc = Document(content=result.content, metadata=result.metadata, score=result.score, doc_id=result.document_id)
             docs_to_rerank.append(doc)
 
         # Rerank documents
-        reranked_docs = self._reranker.rerank_documents(query, docs_to_rerank, top_k=k)
+        try:
+            reranked_docs = self._reranker.rerank_documents(query, docs_to_rerank, top_k=k)
+        except Exception as e:
+            log_error(f"Reranking failed, so the first {k} passages of the search are used: {e}", config=self.config)
+            return results[:k]
 
         # Convert back to SearchResult objects
         reranked_results = []
@@ -286,22 +302,21 @@ class OrionRetriever:
         self,
         query_text: str,
         k: int = 5,
-        search_type: str = "hybrid",
-        enable_reranking: bool = True,
+        search_type: str | None = None,
+        enable_reranking: bool | None = None,
         enable_mmr: bool | None = None,
         request_id: str | None = None,
         trace: Optional["QueryTrace"] = None,
     ) -> tuple[list[SearchResult], TimingBreakdown]:
         """
-        Query the knowledge base.
+        Query the knowledge base. An option that isn't given is as config.rag.retrieval says.
 
         Args:
             query_text: The search query string
             k: Number of results to return (default: 5)
-            search_type: Type of search - 'semantic' or 'hybrid' (default: 'hybrid')
-            enable_reranking: Whether to apply reranking (default: True)
-            enable_mmr: Whether to apply MMR diversity. If None, uses
-                config.rag.retrieval.enable_mmr
+            search_type: Type of search - 'semantic' or 'hybrid'
+            enable_reranking: Whether to apply reranking
+            enable_mmr: Whether to apply MMR diversity
             request_id: Optional correlation ID for this query, purely for
                 log context (see src/utilities/request_context.py) -- not
                 otherwise used inside this method.
@@ -314,13 +329,20 @@ class OrionRetriever:
             if a human-readable string is wanted (e.g. for a CLI).
 
         Raises:
-            ValueError: If knowledge base is empty or search type is invalid
-            RuntimeError: If retrieval components fail to initialize
+            EmptyKnowledgeBaseError: If the knowledge base is empty
+            ValueError: If the search type is invalid
+            Exception: Whatever went wrong in a part of the search, except the reranker. Nothing found
+                is an empty list, and only that.
         """
         import time
 
+        configured = self.config.rag.retrieval
+        if search_type is None:
+            search_type = "hybrid" if configured.enable_hybrid_search else "semantic"
+        if enable_reranking is None:
+            enable_reranking = configured.enable_reranking
         if enable_mmr is None:
-            enable_mmr = self.config.rag.retrieval.enable_mmr
+            enable_mmr = configured.enable_mmr
 
         # Initialize timing
         timing = TimingBreakdown()
@@ -364,9 +386,7 @@ class OrionRetriever:
                 timing.reranking_time = time.time() - rerank_start
                 log_info(f"Reranking returned {len(results)} results", config=self.config)
                 if trace is not None:
-                    trace.reranked.extend(
-                        {"document_id": r.document_id, "score": r.score} for r in results
-                    )
+                    trace.reranked.extend({"document_id": r.document_id, "score": r.score} for r in results)
 
             # Apply MMR diversity if enabled
             if enable_mmr and results and len(results) > 1:
@@ -376,9 +396,7 @@ class OrionRetriever:
                 timing.mmr_time = time.time() - mmr_start
                 log_info(f"MMR returned {len(results)} diverse results", config=self.config)
                 if trace is not None:
-                    trace.mmr.extend(
-                        {"document_id": r.document_id, "score": r.score} for r in results
-                    )
+                    trace.mmr.extend({"document_id": r.document_id, "score": r.score} for r in results)
 
             log_info(f"Query completed successfully, returning {len(results)} results", config=self.config)
 

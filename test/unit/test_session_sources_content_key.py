@@ -31,7 +31,9 @@ class TestSourceContentKeySurvivesPersistence:
             content="ML is...",
             rag_triggered=True,
             # Exact shape AnswerGenerator._format_sources() produces.
-            sources=[{"index": 1, "citation": "Machine Learning Basics", "text": "Machine Learning Fundamentals...", "score": 0.87}],
+            sources=[
+                {"index": 1, "citation": "Machine Learning Basics", "text": "Machine Learning Fundamentals...", "score": 0.87}
+            ],
         )
 
         session = sm.get_session(session_id)
@@ -46,7 +48,9 @@ class TestSourceContentKeySurvivesPersistence:
             role="assistant",
             content="ML is...",
             rag_triggered=True,
-            sources=[{"index": 1, "citation": "Machine Learning Basics", "text": "Machine Learning Fundamentals...", "score": 0.87}],
+            sources=[
+                {"index": 1, "citation": "Machine Learning Basics", "text": "Machine Learning Fundamentals...", "score": 0.87}
+            ],
         )
 
         # Fresh manager instance, same DB -- nothing cached, must round-trip

@@ -42,9 +42,7 @@ class TestRequireQwen3:
 
     def test_disabled_raises_503(self):
         with pytest.raises(HTTPException) as exc_info:
-            require_qwen3(
-                config=_config(engine="qwen3", qwen3_enabled=False), tts_manager=_tts_manager()
-            )
+            require_qwen3(config=_config(engine="qwen3", qwen3_enabled=False), tts_manager=_tts_manager())
         assert exc_info.value.status_code == 503
         assert "not enabled" in exc_info.value.detail
 

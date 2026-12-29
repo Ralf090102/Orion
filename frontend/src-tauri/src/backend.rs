@@ -1,5 +1,6 @@
 // src-tauri/src/backend.rs
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::path::PathBuf;
 use std::io::{BufRead, BufReader};
@@ -9,10 +10,26 @@ use tauri::{AppHandle, Manager};
 #[cfg(windows)]
 use std::os::windows::io::AsRawHandle;
 
+/// What became of this app's own Python process. Whoever answers on the port
+/// doesn't count: that may be another program.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
+#[serde(tag = "state", rename_all = "lowercase")]
+pub enum ServiceState {
+    Starting,
+    Running,
+    /// Stopped on purpose, in the settings or on quitting.
+    Stopped,
+    /// It ended by itself. No code: it couldn't even be started.
+    Ended { code: Option<i32> },
+}
+
 #[derive(Debug)]
 pub struct BackendProcess {
     process: Option<Child>,
     port: u16,
+    state: ServiceState,
+    // Set once this process has printed that the port is its own.
+    has_port: Arc<AtomicBool>,
     // Ties the Python child's lifetime to this process at the OS level, so
     // it dies even if app.exe is force-killed (taskkill /F, a crash, Task
     // Manager "End task") and no Rust cleanup code -- Drop, the tray "Quit"
@@ -29,15 +46,22 @@ impl BackendProcess {
         Self {
             process: None,
             port,
+            state: ServiceState::Starting,
+            has_port: Arc::new(AtomicBool::new(false)),
             #[cfg(windows)]
             job: None,
         }
     }
 
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
     pub fn start(&mut self, runtime: &PythonRuntime) -> Result<(), String> {
-        if self.is_running() {
+        if matches!(self.check_state(), ServiceState::Starting | ServiceState::Running) && self.process.is_some() {
             return Ok(()); // Already running
         }
+        self.state = ServiceState::Ended { code: None }; // until the process exists
 
         log::info!("Starting Python backend from: {:?}", runtime.working_dir);
         log::info!("Using Python: {:?}", runtime.python_cmd);
@@ -50,6 +74,7 @@ impl BackendProcess {
             .current_dir(&runtime.working_dir)
             .env("ORION_DATA_DIR", &runtime.data_dir)
             .env("ORION_VECTORSTORE_PERSIST_DIRECTORY", runtime.data_dir.join("chroma-data"))
+            .env("ORION_PORT", self.port.to_string())
             .env("PYTHONUNBUFFERED", "1")
             // On Windows, Python only gets real UTF-8 stdio automatically when
             // attached to an interactive console -- piped here (this process
@@ -115,11 +140,17 @@ impl BackendProcess {
         }
 
         // Spawn threads to read stdout and stderr
+        self.has_port = Arc::new(AtomicBool::new(false));
         if let Some(stdout) = child.stdout.take() {
+            let has_port = self.has_port.clone();
+            let own_port = format!("Port {} is Orion's", self.port); // printed by backend/app.py
             thread::spawn(move || {
                 let reader = BufReader::new(stdout);
                 for line in reader.lines() {
                     if let Ok(line) = line {
+                        if line.starts_with(&own_port) {
+                            has_port.store(true, Ordering::Relaxed);
+                        }
                         log::info!("[Python stdout] {}", line);
                     }
                 }
@@ -138,6 +169,7 @@ impl BackendProcess {
         }
         
         self.process = Some(child);
+        self.state = ServiceState::Starting;
         Ok(())
     }
 
@@ -148,6 +180,7 @@ impl BackendProcess {
                 Ok(_) => log::info!("Python backend stopped successfully"),
                 Err(e) => log::error!("Failed to stop Python backend: {}", e),
             }
+            self.state = ServiceState::Stopped;
         }
         // Drop the job object alongside the process it was tied to -- by
         // this point the process is already killed above, so this is a
@@ -159,32 +192,32 @@ impl BackendProcess {
         }
     }
 
-    pub fn is_running(&self) -> bool {
-        if let Some(_process) = &self.process {
-            // On Windows, try_wait to check if process has exited
-            true // We don't have mutable access here, assume running
-        } else {
-            false
-        }
-    }
-    
-    pub fn check_status(&mut self) -> bool {
+    pub fn check_state(&mut self) -> ServiceState {
         if let Some(process) = &mut self.process {
             match process.try_wait() {
                 Ok(Some(status)) => {
                     log::error!("Backend process exited with status: {:?}", status);
                     self.process = None;
-                    false
+                    self.state = ServiceState::Ended { code: status.code() };
                 }
-                Ok(None) => true, // Still running
-                Err(e) => {
-                    log::error!("Error checking backend status: {}", e);
-                    false
+                Ok(None) => {
+                    if self.state == ServiceState::Starting
+                        && self.has_port.load(Ordering::Relaxed)
+                        && self.accepts_connections()
+                    {
+                        self.state = ServiceState::Running;
+                    }
                 }
+                Err(e) => log::error!("Error checking backend status: {}", e),
             }
-        } else {
-            false
         }
+        self.state
+    }
+
+    /// The server listens only after its start is through: database open, settings loaded.
+    fn accepts_connections(&self) -> bool {
+        let address = std::net::SocketAddr::from(([127, 0, 0, 1], self.port));
+        std::net::TcpStream::connect_timeout(&address, std::time::Duration::from_millis(200)).is_ok()
     }
 
     pub fn restart(&mut self, runtime: &PythonRuntime) -> Result<(), String> {
@@ -226,51 +259,17 @@ pub struct BackendState {
     pub runtime: PythonRuntime,
 }
 
-/// Check if the backend is responding by testing TCP connection to the port
-fn wait_for_backend_ready(
-    backend_mutex: Arc<Mutex<BackendProcess>>,
-    port: u16,
-    max_attempts: u32,
-    delay_ms: u64
-) -> bool {
-    use std::net::TcpStream;
-    use std::time::Duration;
-    
-    let addr = format!("127.0.0.1:{}", port);
-    
-    for attempt in 1..=max_attempts {
-        // Check if process is still alive
-        {
-            let mut backend = backend_mutex.lock().unwrap();
-            if !backend.check_status() {
-                log::error!("Backend process has exited! Check Python errors above.");
-                return false;
-            }
+/// Follow the start in the log, until the backend is ready or has ended.
+fn log_backend_start(backend_mutex: Arc<Mutex<BackendProcess>>, max_attempts: u32, delay_ms: u64) {
+    for _ in 0..max_attempts {
+        match backend_mutex.lock().unwrap().check_state() {
+            ServiceState::Starting => {}
+            ServiceState::Running => return log::info!("Backend is ready!"),
+            state => return log::error!("Backend didn't start: {:?}. Check the Python lines above.", state),
         }
-        
-        log::info!("Checking backend readiness ({}/{})...", attempt, max_attempts);
-        
-        // Try to connect to the backend port
-        match TcpStream::connect_timeout(
-            &addr.parse().unwrap(),
-            Duration::from_millis(500)
-        ) {
-            Ok(_) => {
-                log::info!("Backend is accepting connections on port {}!", port);
-                return true;
-            }
-            Err(e) => {
-                log::debug!("Connection attempt {} failed: {}", attempt, e);
-            }
-        }
-        
-        if attempt < max_attempts {
-            std::thread::sleep(Duration::from_millis(delay_ms));
-        }
+        std::thread::sleep(std::time::Duration::from_millis(delay_ms));
     }
-    
-    log::warn!("Backend did not start accepting connections after {} attempts", max_attempts);
-    false
+    log::warn!("Backend still isn't ready. Check the Python lines above.");
 }
 
 /// Resolve the stable, per-user app-data directory (Tauri's `app_data_dir`)
@@ -365,7 +364,9 @@ fn resolve_python_runtime(app: &AppHandle) -> Result<PythonRuntime, String> {
 }
 
 pub fn init_backend(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
-    let backend = BackendProcess::new(8000);
+    // ORION_PORT is for tests; the page looks for the backend at 8000 unless it was built otherwise.
+    let port = std::env::var("ORION_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(8000);
+    let backend = BackendProcess::new(port);
     let backend_mutex = Arc::new(Mutex::new(backend));
 
     // Resolve the Python runtime (bundled in production, dev .venv otherwise)
@@ -374,6 +375,7 @@ pub fn init_backend(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         Err(e) => {
             log::warn!("Could not resolve Python runtime: {}. Backend must be started manually.", e);
             log::warn!("Run 'python -m backend.app' from the project root directory.");
+            backend_mutex.lock().unwrap().state = ServiceState::Ended { code: None };
             // Still register state but with a placeholder runtime
             app.manage(BackendState {
                 backend: backend_mutex,
@@ -427,11 +429,7 @@ pub fn init_backend(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         // insurance against slow disk/AV-scan cold starts on a fresh
         // install, not the expected common case.
         log::info!("Waiting for backend to become ready...");
-        if wait_for_backend_ready(backend_mutex.clone(), 8000, 240, 500) {
-            log::info!("Backend is ready!");
-        } else {
-            log::warn!("Backend may not be fully ready. Check the console for Python errors.");
-        }
+        log_backend_start(backend_mutex, 240, 500);
     });
 
     Ok(())

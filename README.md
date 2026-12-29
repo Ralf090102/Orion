@@ -3,10 +3,26 @@
 A fully local RAG (Retrieval-Augmented Generation) assistant with a modern chat interface, voice synthesis, and real-time knowledge base monitoring. Built for privacy-first personal knowledge management.
 
 ![Status](https://img.shields.io/badge/status-active%20development-blue)
-![Python](https://img.shields.io/badge/python-3.10+-green)
+![Python](https://img.shields.io/badge/python-3.12+-green)
 ![License](https://img.shields.io/badge/license-MIT-orange)
 
 <img width="1919" height="1028" alt="image" src="https://github.com/user-attachments/assets/4604a344-fabd-40e4-8376-9df9b4dc20fc" />
+
+---
+
+## What's new in 0.2.0
+
+- **Your documents:** the settings have a list of them. Remove one, or add an edited file again and it replaces the old version. A document whose file is gone stays, marked "File not found".
+- **Ingestion:** the report names each file that failed, and why. Tables in Word are read, and files in UTF-16 and older encodings. The app stays usable meanwhile.
+- **Answers say what they rest on:** "Not from your documents" when nothing in them fits, and a search that failed is no longer shown as an empty one.
+- **Chats** are kept until you delete them, and a deleted chat leaves nothing in the file. An answer always lands in the chat it was asked in, also when you are in another one by then.
+- **Stop** ends the answer in Ollama too, and keeps what was written. Retry and Edit work on the last question.
+- **Settings** are saved when you press Save, and are still there after a restart.
+- **Ollama off, or the model missing:** the page says so, and the question stays in the box.
+- **Start:** each model is loaded once, and after the first start Orion needs no internet.
+- **Safety:** the backend listens on this PC only, and refuses changes that another website sends.
+
+Documents that were added with an older version should be added again once: the text is now cut and cleaned more carefully.
 
 ---
 
@@ -50,7 +66,7 @@ Orion consists of four main components:
 - **SQLite Embedding Cache**: Fast cached lookups with 10-100x improvement over file-based caching
 
 ### Document Processing
-- **30+ File Formats**: PDF, DOCX, TXT, MD, JSON, CSV, YAML, XML, HTML, and source code files
+- **30+ File Formats**: PDF, DOCX, PPTX, XLSX, RTF, TXT, MD, JSON, CSV, YAML, XML, HTML, and source code files
 - **Intelligent Chunking**: Recursive text splitting with configurable overlap
 - **Automatic Deduplication**: Hash-based and similarity-based duplicate detection
 
@@ -81,9 +97,9 @@ Orion consists of four main components:
 ## Installation
 
 ### Prerequisites
-- Python 3.10+
+- Python 3.12+
 - [Ollama](https://ollama.ai) for local LLM inference
-- Node.js 18+ (for frontend development)
+- Node.js 20+ (for frontend development)
 
 ### Quick Start
 
@@ -103,6 +119,8 @@ pip install -r requirements.txt
 # Start the backend (FastAPI server)
 python -m backend.app
 ```
+
+The backend listens on `http://127.0.0.1:8000`, for this PC only, and refuses changes that another website sends. If another program has the port, it stops with a message and exit code 98.
 
 ### GPU Acceleration (Recommended)
 
@@ -139,8 +157,6 @@ npx tauri dev    # dev mode, hot-reloads frontend + Rust
 npx tauri build  # production installer
 ```
 
-App launch itself should be fast (the backend just needs to bind its port) — it's the *first RAG query* that pays a one-time cost loading the embedding + reranker models, not app startup. (Prior to a 2026-09 fix, `backend/app.py` eagerly imported the entire ML stack — torch, sentence-transformers, chromadb — at module load, before the backend could even bind its port; that's what used to make launch itself slow. Those imports are now deferred to first actual use.)
-
 **Building a distributable installer** (i.e. for a machine without this repo's `.venv`): `npx tauri build` needs a bundled, self-contained Python runtime — it doesn't ship one by default. Generate it once (or whenever `requirements.txt` changes) with:
 
 ```powershell
@@ -149,22 +165,40 @@ App launch itself should be fast (the backend just needs to bind its port) — i
 
 This downloads the official Python embeddable package into `python-runtime/` (gitignored — it's a build artifact, ~1.8GB with the CPU-only ML stack) and installs `requirements.txt` into it. `tauri.conf.json`'s `bundle.resources` then packages `python-runtime/`, `backend/`, and `src/` alongside the installer; at runtime, `backend.rs` prefers this bundled runtime and only falls back to a dev `.venv` (or system Python) when it isn't present.
 
-**Verified end-to-end 2026-08-05**: `bundle.targets` is currently scoped to `"nsis"` (WiX/MSI has more historical friction with the large, deeply-nested file tree an ML stack produces — untested here, but a one-line config change to add back if wanted). A real release build (`npx tauri build`, no `--debug`/`--no-bundle`) produced `Orion_0.1.0_x64-setup.exe` (~626MB, compressed from the ~1.86GB bundled runtime) — roughly 7 minutes to compile the Rust release binary, then another ~15-20 minutes for NSIS to LZMA-compress the resource payload (single-threaded, genuinely slow on this much data but not stuck). Installed silently over a real pre-existing install, launched cleanly (backend healthy in ~5s), and a full RAG round-trip through the actual REST API returned a correctly grounded answer with real citations and sources — the same verification depth as dev mode, not just a smoke test. TTS, sessions, and the vector store all resolve correctly in the installed build (fixed 2026-08-04, re-confirmed 2026-08-05).
+The installer is `frontend/src-tauri/target/release/bundle/nsis/Orion_<version>_x64-setup.exe`, about 630 MB. `bundle.targets` is `"nsis"` only; MSI is untested.
 
-**Note (2026-09-01):** despite the ~5s figure above, backend startup on a real installed build was later found to take up to several minutes in practice, traced to `backend/app.py` eagerly importing the entire ML stack (torch, sentence-transformers, chromadb, PyMuPDF/langchain) at module load, before Uvicorn could even bind the port — likely compounded by Windows Defender scanning the ~20,000+ loose files those packages unpack to in the bundled `python-runtime`. Fixed by deferring those imports to the functions that actually use them (so the cost lands on first RAG query / first ingestion instead of app launch); the ~5s figure above predates that regression and hasn't been re-measured against the fix yet — needs a fresh install timing pass to replace this note with a real number.
+The version number stands in `tauri.conf.json`, `Cargo.toml`, `package.json`, `package-lock.json` and `src/utilities/config.py`. `test/unit/test_version.py` fails if they differ.
+
+**What to expect,** measured on 2026-12-29 with version 0.2.0 (Ryzen PC, 16 GB, Radeon RX 6600):
+
+| | |
+|---|---|
+| Building the installer | 38 minutes: 12 to copy the runtime and compile, 26 to pack |
+| Installing over an older version, silently (`/S`) | 2 minutes. Quit Orion in the tray first. Chats, documents and settings stay |
+| The page is there after a start | 2 to 4 seconds |
+| The search models are ready ("Getting ready…" until then) | 10 to 21 seconds, the longest at the first start after installing |
+
+A question can be asked right away, and waits for the models. The libraries behind them take most of that time to import, so `backend/app.py` doesn't import them itself: they are loaded in the background once the port is open.
 
 ---
 
 ## Configuration
 
-Configuration is managed through environment variables or `src/utilities/config.py`:
+The app is configured on its settings page. What is saved there is kept in `settings.json` in the app-data directory (`./data` in a checkout), and holds only what differs from the defaults in `src/utilities/config.py`. "Reset to Defaults" forgets it again, except for the language model, which has a page of its own.
+
+Every value of the settings page and of the language model can also be set by an environment variable, which wins over a saved value and can't be changed on the page. The names are in `config.py`:
 
 ```bash
+# Address of the backend, for tests. It has no login: another host opens it to the network.
+# The pages look for it on port 8000, unless they are built with VITE_BACKEND_URL and VITE_BACKEND_WS.
+ORION_HOST=127.0.0.1
+ORION_PORT=8000
+
 # Core settings
 ORION_GPU_ENABLED=true
-ORION_KNOWLEDGE_BASE_PATHS=./documents,./notes
 
 # Embedding settings
+# Only for a fresh folder: with another model, nothing in an existing index is found any more
 ORION_EMBEDDING_MODEL=all-MiniLM-L12-v2
 ORION_EMBEDDING_BATCH_SIZE=64
 
@@ -174,55 +208,79 @@ ORION_RETRIEVAL_MMR_FETCH_K=20         # candidates the reranker picks them from
 ORION_RETRIEVAL_ENABLE_RERANKING=true
 ORION_RETRIEVAL_ENABLE_MMR=false
 ORION_RERANKER_SCORE_THRESHOLD=-3.0    # a logit, about -11 to 11, not 0-1
-
-# TTS settings
-ORION_TTS_PROVIDER=piper
-ORION_TTS_DEFAULT_VOICE=en_US-amy-medium
 ```
 
-See [config.py](src/utilities/config.py) for all available options.
-
-The app and the CLI's `query` and `ask` don't read the embedding and retrieval variables yet. There, the settings page changes the values until the next restart, and `config.py` holds the defaults.
+The command line (`run.py`) reads neither the saved settings nor most of the variables. It uses the defaults in `config.py`.
 
 ---
 
 ## Usage
 
-### Ingesting Documents
+In the app: **Settings → Document Ingestion** adds files and folders, follows a folder for changes ("Auto-Ingestion"), and lists what is in it ("Your Documents"). Then ask in the chat.
 
-```python
-from src.core.ingest import IngestionPipeline
+From the command line, on `./data` of the folder it is started in, not on the documents of the installed app:
 
-pipeline = IngestionPipeline()
-stats = pipeline.ingest_knowledge_base("./documents")
-
-print(f"Processed {stats.successful_files}/{stats.total_files} files")
-print(f"Generated {stats.total_chunks} chunks")
+```powershell
+.venv\Scripts\python.exe run.py ingest "D:\Notes"       # --watch keeps following its changes
+.venv\Scripts\python.exe run.py query "When does the bakery open?"
+.venv\Scripts\python.exe run.py ask "When does the bakery open?"
 ```
 
-### Querying the Knowledge Base
+---
 
-```python
-from src.retrieval.retriever import Retriever
+## Testing Orion from outside
 
-retriever = Retriever()
-results = retriever.retrieve("How does the authentication system work?", k=5)
+For a program that checks Orion, such as an evaluation of its answers. Everything goes over HTTP, to a copy with a folder and a port of its own, so your chats and documents aren't touched. The commands are for PowerShell, from the repository's folder.
 
-for result in results:
-    print(f"[{result.score:.2f}] {result.content[:200]}...")
+**1. Start it** in a terminal of its own. Ctrl+C ends it.
+
+```powershell
+$env:ORION_DATA_DIR = "$env:TEMP\orion-test"
+$env:ORION_PORT = "8100"
+.venv\Scripts\python.exe -m backend.app
 ```
 
-### Starting the Watchdog
+**2. In a second terminal,** see that it is on the test folder, and wait until the models are loaded. The path must be in `orion-test`:
 
-```python
-from src.core.ingest import ingest_with_watchdog
-
-pipeline, watcher = ingest_with_watchdog(["./documents", "./notes"])
-# Files are now automatically ingested when added or modified
-
-# To stop
-watcher.stop()
+```powershell
+$orion = "http://127.0.0.1:8100"
+Invoke-RestMethod "$orion/api/settings/vectorstore" | Format-List persist_directory
+Invoke-RestMethod "$orion/api/ready" | Format-List
 ```
+
+`models` goes from `loading` to `ready`, or to `failed` with the reason in `models_error`. `ollama` (`running`, `off`) and `model` (`installed`, `missing`) say whether a question can be answered. Search needs neither.
+
+**3. Ingest, search, ask, list, delete:**
+
+```powershell
+function Send($path, $body) {
+    $json = [Text.Encoding]::UTF8.GetBytes(($body | ConvertTo-Json))
+    Invoke-RestMethod "$orion$path" -Method Post -ContentType "application/json" -Body $json
+}
+
+# A folder or one file. "stats" has the counts, and "failures" with a reason for each file that failed
+New-Item -ItemType Directory -Force "$env:TEMP\orion-docs" | Out-Null
+"The bakery on Mill Street opens at seven." | Set-Content "$env:TEMP\orion-docs\bakery.txt" -Encoding utf8
+(Send "/api/ingest" @{ path = "$env:TEMP\orion-docs" }).stats | Format-List
+
+# Search alone. "results" is empty when nothing fits
+(Send "/api/query" @{ query = "When does the bakery open?"; k = 5 }).results | Format-List content, score
+
+# An answer from Ollama. "grounding" is documents, none, empty or failed
+Send "/api/ask" @{ query = "When does the bakery open?" } | Format-List answer, grounding, grounded
+
+# What is in the index, and removing one document. The file stays
+$documents = (Invoke-RestMethod "$orion/api/documents").documents
+$documents | Format-Table name, passages, on_disk
+Invoke-RestMethod "$orion/api/documents/$($documents[0].id)" -Method Delete | Format-List
+```
+
+Good to know:
+
+- `/api/ask/stream` sends the same answer word by word. All endpoints are described at `http://127.0.0.1:8100/docs`.
+- With Ollama off or the model missing, a question gets status 503 with `ollama_off` or `model_missing` in `detail.code`. A search in an empty index gets status 400.
+- The copy starts with the default settings. Change them with environment variables (see [Configuration](#configuration)) or `PUT /api/settings`, which saves them in the test folder.
+- **`run.py` knows neither variable.** It works on `./data` of the folder it is started in, so don't use it on a copy.
 
 ---
 
@@ -249,15 +307,14 @@ Orion/
 
 ---
 
-## Testing
+## Tests
 
 ```bash
-# Run the backend test suite (must use the project's own .venv --
-# system Python is missing dependencies like soundfile)
-.venv\Scripts\python.exe -m pytest test/ -v
+# With the project's own .venv: another Python lacks some packages
+.venv\Scripts\python.exe -m pytest test/unit test/api
 ```
 
-Tests use FastAPI's `dependency_overrides` to fake out the ML stack (retriever, generator, session manager), so they run in seconds without needing Ollama or ChromaDB. See `test/conftest.py` for the fixtures.
+They need no Ollama, no internet and no models, and take one to two minutes. The language model and the search models are stand-ins, set in `test/conftest.py`; the index is a real one in a temporary folder.
 
 ---
 
@@ -277,7 +334,7 @@ design; this is deliberately the entire feature).
 
 Every chat request is tagged with a correlation ID (a UUID, logged as
 `[request_id]` on every line for that request in both files, and returned
-to the client as `metadata.request_id` on the chat response/stream/WS
+to the client as `metadata.request_id` on the chat response/WS
 payload) so one query's lines can be grepped out of either file. Each chat
 turn also gets a structured **retrieval trace** — which documents were
 retrieved by which retriever, what survived fusion/reranking/MMR, and what
@@ -292,8 +349,8 @@ sqlite3 "%APPDATA%\com.orion.app\chat-data\sessions.db" \
 ```
 
 **Retention & redaction**: both log files rotate (bounded to roughly 20MB
-and 60MB respectively) but are never redacted, and `query_traces` rows are
-never pruned. This is a deliberate choice, not an oversight: Orion is a
+and 60MB respectively) but are never redacted. `query_traces` rows stay as long
+as their chat, and are deleted with it. This is a deliberate choice, not an oversight: Orion is a
 single-user, single-machine, fully local tool with no cloud sync or
 telemetry, and the whole point of the trace is to show exactly what
 retrieved chunk and prompt content the LLM actually saw -- the only reader

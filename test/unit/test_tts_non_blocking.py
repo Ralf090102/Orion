@@ -62,9 +62,7 @@ class TestSynthesizeSpeechDoesNotBlockEventLoop:
 
         request = TTSRequest(text="hello world", format="wav")
 
-        response, ticks = await _run_with_heartbeat(
-            lambda: synthesize_speech(request=request, config=MagicMock())
-        )
+        response, ticks = await _run_with_heartbeat(lambda: synthesize_speech(request=request, config=MagicMock()))
 
         assert response.body == b"fake-audio-bytes"
         assert ticks >= 5, f"event loop only ticked {ticks} times -- looks blocked"

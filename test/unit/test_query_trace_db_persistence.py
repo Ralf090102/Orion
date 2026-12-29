@@ -34,6 +34,7 @@ class TestQueryTraceSurvivesDbReload:
         )
 
         sm1 = SessionManager(persist_to_disk=True, storage_dir=tmp_path)
+        sm1.create_session(session_id="sess-1")  # a trace of a chat that is gone would be removed
         sm1.save_query_trace(trace)
 
         # A brand new instance pointed at the same storage dir -- proves
@@ -57,13 +58,12 @@ class TestQueryTraceSurvivesDbReload:
 
     def test_saving_the_same_request_id_twice_replaces_not_duplicates(self, tmp_path):
         sm = SessionManager(persist_to_disk=True, storage_dir=tmp_path)
+        sm.create_session("s1")
         sm.save_query_trace(QueryTrace(request_id="req-dup", session_id="s1", query_text="first"))
         sm.save_query_trace(QueryTrace(request_id="req-dup", session_id="s1", query_text="second"))
 
         conn = sqlite3.connect(sm.db_path)
-        rows = conn.execute(
-            "SELECT trace_json FROM query_traces WHERE request_id = ?", ("req-dup",)
-        ).fetchall()
+        rows = conn.execute("SELECT trace_json FROM query_traces WHERE request_id = ?", ("req-dup",)).fetchall()
         conn.close()
 
         assert len(rows) == 1

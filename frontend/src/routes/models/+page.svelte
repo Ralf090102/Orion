@@ -35,7 +35,7 @@
 		await fetchModels();
 	});
 
-	async function fetchModels() {
+	async function fetchModels(mayChoose = true) {
 		loading = true;
 		error = null;
 		
@@ -70,8 +70,7 @@
 			}));
 
 			// If no model is active but we have models, activate the first one
-			if (models.length > 0 && !models.some(m => m.active)) {
-				models[0].active = true;
+			if (mayChoose && models.length > 0 && !models.some(m => m.active)) {
 				await setActiveModel(models[0].name);
 			}
 		} catch (err) {
@@ -114,10 +113,10 @@
 			console.log(`✅ Active model updated to: ${modelName}`);
 		} catch (err) {
 			console.error("Failed to set active model:", err);
-			error = err instanceof Error ? err.message : "Failed to set active model";
 			
-			// Revert UI changes on error
-			await fetchModels();
+			// Show what the backend has. It doesn't choose a model again, which would fail again, without an end.
+			await fetchModels(false);
+			error = err instanceof Error ? err.message : "Failed to set active model";
 		}
 	}
 
@@ -156,7 +155,7 @@
 			<p class="text-red-500 font-semibold">Error loading models</p>
 			<p class="text-sm text-gray-400">{error}</p>
 			<button
-				onclick={fetchModels}
+				onclick={() => fetchModels()}
 				class="rounded-lg bg-blue-600 px-4 py-2 text-sm text-white hover:bg-blue-700"
 			>
 				Retry
@@ -167,7 +166,7 @@
 			<p class="text-gray-500">No models found</p>
 			<p class="text-sm text-gray-400">Make sure Ollama is running and has models installed</p>
 			<button
-				onclick={fetchModels}
+				onclick={() => fetchModels()}
 				class="rounded-lg bg-blue-600 px-4 py-2 text-sm text-white hover:bg-blue-700"
 			>
 				Refresh

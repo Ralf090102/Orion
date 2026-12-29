@@ -6,22 +6,18 @@ Main command-line interface for ingesting documents and querying your
 personal knowledge base.
 """
 
-import sys
+import json
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Optional
 
 import typer
-import json
 from rich.console import Console
 from rich.panel import Panel
-from rich.progress import Progress, SpinnerColumn, TextColumn
 from rich.table import Table
 from rich.tree import Tree
 
 from src.core.ingest import (
-    DocumentIngestor,
     clear_knowledge_base,
     get_supported_formats,
     ingest_documents,
@@ -32,7 +28,7 @@ from src.generation.session_manager import get_session_manager
 from src.retrieval.retriever import OrionRetriever
 from src.retrieval.vector_store import create_vector_store
 from src.utilities.config import get_config
-from src.utilities.utils import log_error, log_info, log_warning, log_success
+from src.utilities.utils import log_error, log_info, log_success
 
 app = typer.Typer(
     name="orion",
@@ -110,11 +106,12 @@ def print_config_summary():
     table.add_row("GPU Enabled", "✓" if config.gpu.enabled else "✗")
 
     console.print(table)
-    
+
+
 # ========== SOURCES COMMAND ==========
 @app.command()
 def sources(
-    source_file: Optional[str] = typer.Option(None, "--file", "-f", help="Show chunks from specific source file"),
+    source_file: str | None = typer.Option(None, "--file", "-f", help="Show chunks from specific source file"),
     json_output: bool = typer.Option(False, "--json", help="Output results as JSON"),
     config_env: bool = typer.Option(False, "--env", help="Load configuration from environment variables"),
 ):
@@ -144,7 +141,16 @@ def sources(
                     console.print(f"Metadata: {chunk.get('metadata', {})}")
 
         else:
-            sources = vector_store.list_all_sources()
+            sources = [
+                {
+                    "id": document.id,
+                    "source_file": document.path,
+                    "file_name": Path(document.path).name,
+                    "file_type": Path(document.path).suffix.lower().lstrip("."),
+                    "chunk_count": len(document.passage_ids),
+                }
+                for document in vector_store.documents().values()
+            ]
 
             if not sources:
                 log_info("No documents found in knowledge base", config=config)
@@ -156,14 +162,18 @@ def sources(
                 total_files = len(sources)
                 total_chunks = sum(s.get("chunk_count", 0) for s in sources)
 
-                table = Table(title=f"Knowledge Base Sources ({total_files} files)", show_header=True, header_style="bold magenta")
+                table = Table(
+                    title=f"Knowledge Base Sources ({total_files} files)", show_header=True, header_style="bold magenta"
+                )
                 table.add_column("Source File", style="cyan")
                 table.add_column("File Name", style="white")
                 table.add_column("Type", style="green")
                 table.add_column("Chunks", style="green", justify="right")
 
                 for s in sorted(sources, key=lambda x: x.get("file_name", "")):
-                    table.add_row(s.get("source_file", ""), s.get("file_name", ""), s.get("file_type", ""), str(s.get("chunk_count", 0)))
+                    table.add_row(
+                        s.get("source_file", ""), s.get("file_name", ""), s.get("file_type", ""), str(s.get("chunk_count", 0))
+                    )
 
                 console.print(table)
                 log_success(f"Total: {total_files} source files, {total_chunks} chunks", config=config)
@@ -213,6 +223,7 @@ def ingest(
         console.print("   Press Ctrl+C to stop\n", style="dim")
 
         try:
+            config.watchdog.recursive = recursive
             ingestor, watcher = ingest_with_watchdog([str(path_obj)], config=config)
 
             # Show initial stats
@@ -230,7 +241,7 @@ def ingest(
             return
 
     # Regular ingestion
-    with console.status("[bold green]Ingesting documents...") as status:
+    with console.status("[bold green]Ingesting documents..."):
         start_time = time.time()
 
         try:
@@ -246,34 +257,38 @@ def ingest(
 
             # Display results
             console.print()
-            result_table = Table(
-                title="✅ Ingestion Complete",
-                show_header=True,
-                header_style="bold green",
-            )
+            titles = {
+                "success": "✅ Ingestion Complete",
+                "partial": "⚠️  Some files failed",
+                "failed": "❌ No file got in",
+                "empty": "No supported files in this folder",
+            }
+            result_table = Table(title=titles[stats.status], show_header=True, header_style="bold green")
             result_table.add_column("Metric", style="cyan")
             result_table.add_column("Value", style="green", justify="right")
 
-            result_table.add_row("Total Files", str(stats.total_files))
-            result_table.add_row("Successful", str(stats.successful_files))
-            result_table.add_row("Failed", str(stats.failed_files))
-            result_table.add_row("Success Rate", f"{stats.success_rate:.1f}%")
+            result_table.add_row("Added", str(stats.added))
+            result_table.add_row("Replaced", str(stats.replaced))
+            result_table.add_row("Unchanged", str(stats.unchanged))
+            result_table.add_row("Failed", str(stats.failed))
+            result_table.add_row("Not supported", str(stats.unsupported))
             result_table.add_row("Total Chunks", str(stats.total_chunks))
             result_table.add_row("Processing Time", f"{elapsed:.2f}s")
 
             console.print(result_table)
 
-            # Show errors if any
-            if stats.errors:
-                console.print("\n⚠️  Errors:", style="bold yellow")
-                for error in stats.errors[:5]:  # Show first 5 errors
-                    console.print(f"  • {error}", style="yellow")
-                if len(stats.errors) > 5:
-                    console.print(f"  ... and {len(stats.errors) - 5} more errors", style="dim")
+            if stats.failures:
+                console.print("\n⚠️  Failed:", style="bold yellow")
+                for failure in stats.failures:
+                    console.print(f"  • {failure.file}: {failure.reason}", style="yellow", markup=False)
 
         except Exception as e:
             console.print(f"\n❌ Ingestion failed: {e}", style="bold red")
             raise typer.Exit(1)
+
+    if stats.status == "failed":
+        raise typer.Exit(1)
+
 
 # ========== QUERY COMMAND ==========
 @app.command()
@@ -304,7 +319,7 @@ def query(
 
     console.print(f"🔍 Query: [bold cyan]{question}[/bold cyan]\n")
 
-    with console.status("[bold green]Searching knowledge base...") as status:
+    with console.status("[bold green]Searching knowledge base..."):
         try:
             start_time = time.time()
 
@@ -370,7 +385,7 @@ def ask(
     """
     Ask a question and get an AI-generated answer with citations (RAG mode).
 
-    This uses the full RAG pipeline: retrieval → context preparation → 
+    This uses the full RAG pipeline: retrieval → context preparation →
     prompt building → LLM generation.
 
     Examples:
@@ -391,7 +406,7 @@ def ask(
 
     console.print(f"💬 Question: [bold cyan]{question}[/bold cyan]\n")
 
-    with console.status("[bold green]Generating answer...") as status:
+    with console.status("[bold green]Generating answer..."):
         try:
             start_time = time.time()
 
@@ -399,9 +414,7 @@ def ask(
             generator = AnswerGenerator(config=config)
 
             # Generate answer
-            result = generator.generate_rag_response(
-                query=question, k=k, include_sources=show_sources
-            )
+            result = generator.generate_rag_response(query=question, k=k, include_sources=show_sources)
 
             elapsed = time.time() - start_time
 
@@ -424,14 +437,14 @@ def ask(
                     # Format source info
                     source_title = f"[{source['index']}] Score: {source['score']:.4f}"
 
-                    if source.get('citation'):
+                    if source.get("citation"):
                         source_title += f" | {source['citation']}"
-                    elif source.get('source_file'):
+                    elif source.get("source_file"):
                         source_title += f" | {source['source_file']}"
 
                     if verbose:
                         # Detailed view with preview
-                        source_text = source.get('text', '')
+                        source_text = source.get("text", "")
                         console.print(
                             Panel(
                                 source_text,
@@ -447,9 +460,7 @@ def ask(
 
             # Show metadata if verbose
             if verbose:
-                meta_table = Table(
-                    title="Metadata", show_header=False, box=None, padding=(0, 1)
-                )
+                meta_table = Table(title="Metadata", show_header=False, box=None, padding=(0, 1))
                 meta_table.add_column("Key", style="dim")
                 meta_table.add_column("Value", style="green")
 
@@ -461,16 +472,11 @@ def ask(
 
                 console.print(meta_table)
                 console.print()
-                
+
                 # Display timing breakdown if available
                 if result.timing:
                     timing_summary = result.timing.format_timing_summary()
-                    console.print(Panel(
-                        timing_summary,
-                        title="⏱️  Performance Breakdown",
-                        border_style="blue",
-                        padding=(1, 2)
-                    ))
+                    console.print(Panel(timing_summary, title="⏱️  Performance Breakdown", border_style="blue", padding=(1, 2)))
                     console.print()
 
         except Exception as e:
@@ -585,7 +591,7 @@ def formats():
 
     # Group by category
     categories = {
-        "Documents": [".pdf", ".docx", ".doc", ".pptx", ".xlsx", ".txt", ".md", ".rtf"],
+        "Documents": [".pdf", ".docx", ".pptx", ".xlsx", ".txt", ".md", ".rtf"],
         "Data": [".csv", ".json", ".xml", ".yaml", ".yml"],
         "Code": [
             ".py",
@@ -630,8 +636,9 @@ def config(
 
     if show_all:
         # Show full config as JSON
-        from rich.syntax import Syntax
         import json
+
+        from rich.syntax import Syntax
 
         config = get_config()
         config_dict = config.model_dump()
@@ -675,11 +682,7 @@ def sessions(
         return
 
     # Sort by updated_at (most recent first)
-    sessions_list = sorted(
-        sessions_list,
-        key=lambda s: datetime.fromisoformat(s["updated_at"]),
-        reverse=True
-    )
+    sessions_list = sorted(sessions_list, key=lambda s: datetime.fromisoformat(s["updated_at"]), reverse=True)
 
     console.print(f"📋 [bold cyan]Saved Chat Sessions ({len(sessions_list)}):[/bold cyan]\n")
 
@@ -689,47 +692,42 @@ def sessions(
     table.add_column("Session ID", style="cyan", no_wrap=True)
     table.add_column("Messages", justify="right", style="green", width=10)
     table.add_column("Last Updated", style="yellow", width=14)
-    
+
     if verbose:
         table.add_column("Created", style="dim", width=16)
 
     for i, session in enumerate(sessions_list, 1):
         session_id = session["session_id"]
-        
+
         # Parse timestamp
         updated_at = datetime.fromisoformat(session["updated_at"])
         time_ago = _format_time_ago(updated_at)
-        
-        row = [
-            str(i),
-            session_id,
-            str(session["message_count"]),
-            time_ago
-        ]
-        
+
+        row = [str(i), session_id, str(session["message_count"]), time_ago]
+
         if verbose:
             created_at = datetime.fromisoformat(session["created_at"])
             row.append(created_at.strftime("%Y-%m-%d %H:%M"))
-        
+
         table.add_row(*row)
 
     console.print(table)
-    
+
     # Show most recent session info
     if sessions_list:
         most_recent = sessions_list[0]
-        console.print(f"\n💡 [dim]To resume most recent session:[/dim]")
-        console.print(f"   [cyan]python run.py chat --persist[/cyan]  (auto-resumes)")
+        console.print("\n💡 [dim]To resume most recent session:[/dim]")
+        console.print("   [cyan]python run.py chat --persist[/cyan]  (auto-resumes)")
         console.print(f"   [cyan]python run.py chat --session {most_recent['session_id']}[/cyan]")
 
 
 def _format_time_ago(dt: datetime) -> str:
     """Format datetime as human-readable time ago."""
     from datetime import datetime, timedelta
-    
+
     now = datetime.now()
     diff = now - dt
-    
+
     if diff < timedelta(minutes=1):
         return "just now"
     elif diff < timedelta(hours=1):
@@ -792,7 +790,7 @@ def delete_session(
     if success:
         console.print(f"\n✅ Deleted session: [cyan]{session_id}[/cyan]", style="bold green")
     else:
-        console.print(f"\n❌ Failed to delete session", style="bold red")
+        console.print("\n❌ Failed to delete session", style="bold red")
         raise typer.Exit(1)
 
 
@@ -826,9 +824,7 @@ def clear_sessions(
 
     # Confirm deletion
     if not confirm:
-        console.print(
-            "⚠️  [bold yellow]WARNING:[/bold yellow] This will permanently delete ALL chat sessions and messages!"
-        )
+        console.print("⚠️  [bold yellow]WARNING:[/bold yellow] This will permanently delete ALL chat sessions and messages!")
         response = typer.confirm("Are you sure you want to continue?")
         if not response:
             console.print("Cancelled.", style="yellow")
@@ -929,11 +925,6 @@ def chat(
     with console.status("[bold green]Initializing chat..."):
         try:
             generator = AnswerGenerator(config=config)
-
-            # Restore conversation history from session
-            messages = session_manager.get_messages(session_id)
-            generator.prompt_builder.conversation_history = messages
-
             console.print("✅ Ready to chat!\n", style="green")
         except Exception as e:
             console.print(f"❌ Failed to initialize: {e}", style="bold red")
@@ -956,18 +947,18 @@ def chat(
                 break
 
             elif message_lower == "clear":
-                generator.clear_conversation()
                 session_manager.clear_session_messages(session_id)
                 console.print("✅ Conversation cleared\n", style="green")
                 continue
 
             elif message_lower == "history":
-                summary = generator.get_conversation_summary()
+                history = session_manager.get_messages(session_id)
+                roles = [past.role for past in history]
                 console.print("\n📊 Conversation Summary:", style="bold cyan")
-                console.print(f"  • Total messages: {summary['total_messages']}")
-                console.print(f"  • User messages: {summary['user_messages']}")
-                console.print(f"  • Assistant messages: {summary['assistant_messages']}")
-                console.print(f"  • Total tokens: {summary['total_tokens']}\n")
+                console.print(f"  • Total messages: {len(history)}")
+                console.print(f"  • User messages: {roles.count('user')}")
+                console.print(f"  • Assistant messages: {roles.count('assistant')}")
+                console.print(f"  • Total tokens: {sum(past.tokens for past in history)}\n")
                 continue
 
             elif message_lower == "sources":
@@ -982,14 +973,14 @@ def chat(
                 start_time = time.time()
 
                 result = generator.generate_chat_response(
-                    message=message, include_sources=show_sources
+                    message=message, include_sources=show_sources, history=session_manager.get_messages(session_id)
                 )
 
                 elapsed = time.time() - start_time
 
             # Save to session
             session_manager.add_message(session_id, "user", message)
-            session_manager.add_message(session_id, "assistant", result.answer)
+            session_manager.add_message(session_id, "assistant", result.answer, metadata=result.metadata)
 
             # Display response
             answer_style = "green" if result.metadata.get("rag_retrieval_triggered") else "white"
@@ -997,6 +988,8 @@ def chat(
 
             console.print(f"[bold cyan]Orion:[/bold cyan] {rag_indicator}", end="")
             console.print(result.answer, style=answer_style)
+            if result.metadata.get("error"):
+                console.print(f"❌ {result.metadata['error']}", style="red")
             console.print()
 
             # Show sources if requested and RAG was used

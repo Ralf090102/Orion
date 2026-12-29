@@ -9,23 +9,29 @@ import asyncio
 import json
 import logging
 import time
+from collections.abc import Coroutine
 from typing import Any
 
-from fastapi import WebSocket, WebSocketDisconnect, status
+from fastapi import WebSocket, WebSocketDisconnect
 
 from backend.models.chat import WebSocketMessage
+from backend.running_answers import ChatIsAnsweringError, answering, stop_answer
 from backend.streaming_queue import ThreadSafeEventQueue
-from src.generation.generate import AnswerGenerator
+from src.core.llm import OllamaNotReadyError, require_model
+from src.generation.generate import AnswerGenerator, GenerationResult
 from src.generation.session_manager import SessionManager
 from src.utilities.config import OrionConfig
 from src.utilities.request_context import new_request_id
 
 logger = logging.getLogger(__name__)
 
+_running: set[asyncio.Task] = set()  # asyncio itself doesn't keep a task alive
+_making_title: set[str] = set()
+
 
 class ChatWebSocketHandler:
-    """Handler for WebSocket chat connections with robust token streaming."""
-    
+    """Handler for WebSocket chat connections."""
+
     def __init__(
         self,
         websocket: WebSocket,
@@ -36,7 +42,7 @@ class ChatWebSocketHandler:
     ):
         """
         Initialize WebSocket handler.
-        
+
         Args:
             websocket: WebSocket connection
             session_id: Chat session identifier
@@ -51,96 +57,23 @@ class ChatWebSocketHandler:
         self.config = config
         self.connected = False
 
-        # Token streaming queue (fixes fire-and-forget issues)
-        self.token_queue: ThreadSafeEventQueue[str] = ThreadSafeEventQueue()
-        self._queue_task: asyncio.Task | None = None
-        self._is_processing = False
-    
-    async def _process_token_queue(self):
-        """
-        Process tokens from the queue and send them to the client.
-        
-        This runs in a dedicated task to ensure tokens are sent in order
-        without race conditions or dropped messages.
-        """
-        logger.debug(f"Token queue processor started for session {self.session_id}")
-        
-        try:
-            while self.connected or not self.token_queue.empty():
-                try:
-                    # Get token with timeout to allow checking connected status
-                    token = await self.token_queue.get(timeout=0.1)
+    def _start(self, work: Coroutine[Any, Any, None]) -> None:
+        """Run this beside the message loop. It goes on when the socket closes."""
+        task = asyncio.create_task(work)
+        _running.add(task)
+        task.add_done_callback(_running.discard)
 
-                    # None is sentinel value for "done streaming"
-                    if token is None:
-                        logger.debug("Received end-of-stream signal")
-                        break
-
-                    # Send token to client
-                    await self.send_message(message_type="token", content=token)
-
-                except asyncio.TimeoutError:
-                    # No token available, loop again to check connection status
-                    continue
-                except Exception as e:
-                    logger.error(f"Error processing token: {e}", exc_info=True)
-                    break
-        
-        finally:
-            logger.debug(f"Token queue processor stopped for session {self.session_id}")
-            self._is_processing = False
-    
-    def queue_token(self, token: str):
-        """
-        Queue a token for sending (thread-safe).
-
-        Called from the sync Ollama streaming callback, which runs on a
-        worker thread (see handle_user_message) — asyncio.Queue isn't safe
-        to touch off the event-loop thread, so this hops back via
-        ThreadSafeEventQueue's call_soon_threadsafe wrapper instead of
-        calling put_nowait directly.
-
-        Args:
-            token: Token content to send
-        """
-        self.token_queue.put_threadsafe(token)
-    
-    async def start_token_streaming(self):
-        """Start the token queue processor task."""
-        if not self._is_processing:
-            self._is_processing = True
-            self._queue_task = asyncio.create_task(self._process_token_queue())
-            logger.debug("Started token streaming task")
-    
-    async def stop_token_streaming(self):
-        """Stop the token queue processor and signal end of stream."""
-        # Signal end of stream. Called from the event-loop thread, so no
-        # thread hop is needed here.
-        self.token_queue.close()
-
-
-        # Wait for queue to finish processing
-        if self._queue_task and not self._queue_task.done():
-            try:
-                await asyncio.wait_for(self._queue_task, timeout=5.0)
-            except asyncio.TimeoutError:
-                logger.warning("Token queue processor did not finish in time")
-                if not self._queue_task.done():
-                    self._queue_task.cancel()
-        
-        logger.debug("Stopped token streaming task")
-    
     async def connect(self) -> bool:
         """
         Accept WebSocket connection and verify session.
-        
+
         Returns:
             True if connection successful, False otherwise
         """
         try:
             await self.websocket.accept()
             self.connected = True
-            
+
             # Verify session exists
             session = self.session_manager.get_session(self.session_id)
             if not session:
@@ -150,9 +83,9 @@ class ChatWebSocketHandler:
                     code=404,
                 )
                 return False
-            
+
             logger.info(f"WebSocket connected for session: {self.session_id}")
-            
+
             # Send connection success
             await self.send_message(
                 message_type="connected",
@@ -161,86 +94,91 @@ class ChatWebSocketHandler:
                     "message": "WebSocket connection established",
                 },
             )
-            
+
             return True
-            
+
         except Exception as e:
             logger.error(f"WebSocket connection failed: {e}", exc_info=True)
             self.connected = False
             return False
-    
+
     async def disconnect(self):
         """Close WebSocket connection and cleanup resources."""
         if self.connected:
             try:
-                # Stop token streaming first
-                if self._is_processing:
-                    await self.stop_token_streaming()
-                
-                # Close WebSocket
                 await self.websocket.close()
                 logger.info(f"WebSocket disconnected for session: {self.session_id}")
             except Exception as e:
                 logger.error(f"Error closing WebSocket: {e}")
             finally:
                 self.connected = False
-    
+
     async def send_message(
         self,
         message_type: str,
         content: str | None = None,
         data: dict[str, Any] | None = None,
+        request_id: str | None = None,
     ):
         """
-        Send a message to the client.
-        
+        Send a message to the client, if it is still there.
+
         Args:
-            message_type: Message type (token, sources, metadata, done, error)
+            message_type: Message type (started, token, sources, metadata, done, error)
             content: Message content (optional)
             data: Additional data payload (optional)
+            request_id: The answer this belongs to (optional)
         """
+        if not self.connected:
+            return
         try:
             message = WebSocketMessage(
                 type=message_type,
                 content=content,
                 data=data or {},
+                request_id=request_id,
             )
             await self.websocket.send_text(message.model_dump_json())
         except Exception as e:
-            logger.error(f"Failed to send WebSocket message: {e}")
-    
-    async def send_error(self, error_message: str, code: int = 500):
+            self.connected = False
+            logger.info(f"Client of session {self.session_id} is gone: {e!r}")
+
+    async def send_error(self, error_message: str, code: int | str = 500, request_id: str | None = None):
         """
         Send an error message to the client.
-        
+
         Args:
             error_message: Error description
             code: Error code
+            request_id: The answer this belongs to (optional)
         """
         await self.send_message(
             message_type="error",
             content=error_message,
             data={"code": code},
+            request_id=request_id,
         )
-    
+
     async def _maybe_generate_title(self, first_message: str):
         """
         Generate a session title if this is the first user message.
-        
+
         Args:
             first_message: The user's first message
         """
+        if self.session_id in _making_title:
+            return
+        _making_title.add(self.session_id)
         try:
             # Reload session from database to get latest messages
             session = self.session_manager.get_session(self.session_id, reload_from_db=True)
             if not session:
                 return
-            
+
             # Only generate if no title or title is default "New Chat" -- this
             # is the sole idempotency guard now (see below for why).
-            existing_title = session.metadata.get("title", "")
-            if existing_title and existing_title != "New Chat":
-                logger.debug(f"Session {self.session_id} already has title: '{existing_title}'")
+            if self._has_title():
+                logger.debug(f"Session {self.session_id} already has a title")
                 return
 
             # Used to also require message_count == 2 exactly (the first
@@ -268,13 +206,12 @@ class ChatWebSocketHandler:
 
 Reply with ONLY the title, nothing else. No quotes, no explanations."""
 
-            messages = [
-                {"role": "user", "content": title_prompt}
-            ]
-            
+            messages = [{"role": "user", "content": title_prompt}]
+
             # Generate title using LLM (non-streaming). Same blocking-call
             # concern as the main response generation above — offload it.
             from src.core.llm import OllamaClient
+
             llm = OllamaClient(timeout=10)
 
             response = await asyncio.to_thread(
@@ -286,170 +223,61 @@ Reply with ONLY the title, nothing else. No quotes, no explanations."""
                 max_tokens=20,  # Keep it short
                 stream=False,
             )
-            
+
             generated_title = response.get("message", {}).get("content", "").strip()
-            
+
             # Clean up the title (remove quotes if present)
-            generated_title = generated_title.strip('"\'').strip()
-            
+            generated_title = generated_title.strip("\"'").strip()
+
             # Limit length
             if len(generated_title) > 60:
                 generated_title = generated_title[:57] + "..."
-            
-            if generated_title and generated_title != first_user_message:
+
+            # The chat went on meanwhile, and the user may have named it
+            if generated_title and generated_title != first_user_message and not self._has_title():
                 # Update session metadata with generated title
-                self.session_manager.update_session_metadata(
-                    self.session_id,
-                    {"title": generated_title}
-                )
-                
+                self.session_manager.update_session_metadata(self.session_id, {"title": generated_title})
+
                 logger.info(f"Generated title for session {self.session_id}: '{generated_title}'")
-                
+
                 # Optionally send title update to client
-                await self.send_message(
-                    message_type="title",
-                    content=generated_title,
-                    data={"session_id": self.session_id}
-                )
-            
+                await self.send_message(message_type="title", content=generated_title, data={"session_id": self.session_id})
+
         except Exception as e:
             logger.warning(f"Failed to generate title for session {self.session_id}: {e}")
             # Don't fail the entire request if title generation fails
-    
+        finally:
+            _making_title.discard(self.session_id)
+
+    def _has_title(self) -> bool:
+        session = self.session_manager.get_session(self.session_id)
+        return session is None or session.metadata.get("title", "New Chat") not in ("", "New Chat")
+
     async def handle_user_message(self, message: str, options: dict[str, Any] | None = None):
         """
-        Handle incoming user message and generate response with queued streaming.
-        
+        Answer a user message, and send the answer word by word while the socket is open.
+
         Args:
             message: User message content
             options: Optional settings (rag_mode, include_sources, temperature, files, voice_mode, disable_rag, etc.)
         """
+        # Minted here (event-loop context), not inside generate_chat_response():
+        # asyncio.to_thread() copies the current contextvars.Context into the
+        # worker thread, so the log lines of the answer are tagged with it too.
+        # See src/utilities/request_context.py.
+        request_id = new_request_id()
         try:
-            options = options or {}
-            start_time = time.time()
+            async with answering(self.session_id) as answer:
+                await asyncio.to_thread(require_model, self.config.rag.llm.model)
+                await self.send_message("started", request_id=request_id)
+                start_time = time.time()
+                rag_mode, question = await self._read_question(message, options or {})
+                result = await self._generate(request_id, rag_mode=rag_mode, stop=answer.stop, **question)
 
-            # Minted here (event-loop context), not inside
-            # generate_chat_response() -- asyncio.to_thread() below copies
-            # the current contextvars.Context into the worker thread, so
-            # this must be set before that call for log-line tagging to
-            # reach the offloaded generation work too. See
-            # src/utilities/request_context.py.
-            request_id = new_request_id()
-
-            # Extract voice mode settings
-            voice_mode = options.get("voice_mode", False)
-            disable_rag = options.get("disable_rag", False)
-            
-            # Extract optional settings
-            # If voice_mode with disable_rag, force rag_mode to "never" for faster responses
-            if voice_mode and disable_rag:
-                rag_mode = "never"
-                logger.debug("Voice mode with disable_rag=True, skipping RAG pipeline")
-            else:
-                rag_mode = options.get("rag_mode") or self.config.rag.generation.rag_trigger_mode
-            
-            include_sources = options.get("include_sources", False)
-            temperature = options.get("temperature")
-            files = options.get("files", [])
-            
-            # Parse uploaded files if present
-            file_context = ""
-            file_metadata = []
-            if files and len(files) > 0:
-                try:
-                    from src.utilities.file_parser import parse_multiple_files
-                    
-                    logger.info(f"Processing {len(files)} uploaded file(s)")
-                    file_context, file_metadata = parse_multiple_files(
-                        files,
-                        config=self.config,
-                        max_per_file=5000  # Limit chars per file
-                    )
-                    logger.info(f"Extracted {len(file_context)} chars from {len(files)} file(s)")
-                except Exception as e:
-                    logger.error(f"Failed to parse uploaded files: {e}")
-                    await self.send_error(f"Failed to parse uploaded files: {str(e)}")
-                    return
-            
-            # Prepend file context to user message if present
-            enhanced_message = message
-            if file_context:
-                enhanced_message = f"{file_context}\n\n**User Question:**\n{message}"
-            
-            logger.info(
-                f"Processing message in session {self.session_id}: '{message[:50]}...' "
-                f"(rag_mode={rag_mode}, sources={include_sources}, files={len(files)})"
-            )
-            
-            # Build generation kwargs
-            generation_kwargs = {"stream": True}
-            if temperature is not None:
-                generation_kwargs["temperature"] = temperature
-            
-            # Start token streaming task
-            await self.start_token_streaming()
-
-            # Needed so queue_token() (called from the worker thread below)
-            # can safely hop back onto the event loop.
-            self.token_queue.bind_loop(asyncio.get_running_loop())
-
-            # Tracks whether any token actually made it to the client, so we
-            # can tell a real (if empty) response apart from a generation
-            # that failed before streaming started -- see the fallback below.
-            tokens_sent = 0
-
-            # Define sync callback for token streaming (called by Ollama)
-            def stream_token(token: str):
-                """
-                Queue tokens for async sending (thread-safe).
-
-                This is called from the sync Ollama streaming callback.
-                Tokens are queued and sent by the async queue processor.
-                """
-                nonlocal tokens_sent
-                tokens_sent += 1
-                self.queue_token(token)
-
-            # Generate chat response with streaming. generate_chat_response is
-            # a blocking sync call (it iterates a synchronous Ollama stream) —
-            # running it directly here would block the whole asyncio event
-            # loop for the entire generation, starving every other coroutine
-            # on this process (including /health, which is why the frontend's
-            # "backend not connected" banner used to fire mid-generation).
-            # asyncio.to_thread offloads it to a worker thread instead.
-            result = await asyncio.to_thread(
-                self.generator.generate_chat_response,
-                message=enhanced_message,  # Use enhanced message with file context
-                session_id=self.session_id,
-                session_manager=self.session_manager,
-                rag_mode=rag_mode,
-                include_sources=include_sources,
-                on_token=stream_token,
-                voice_mode=voice_mode,
-                request_id=request_id,
-                **generation_kwargs,
-            )
-
-            # Stop token streaming (sends end-of-stream signal)
-            await self.stop_token_streaming()
-
-            # generate_chat_response() catches LLM failures (e.g. Ollama
-            # errors like "model requires more system memory") internally
-            # and returns a normal GenerationResult with a friendly
-            # result.answer describing what went wrong, rather than raising
-            # -- so the try/except around this whole handler never sees it,
-            # and since the failure happens before Ollama streams anything,
-            # stream_token() above is never called either. Previously that
-            # meant result.answer was silently discarded: the client got no
-            # "token" messages, just "metadata" then "done", leaving the
-            # assistant's message bubble permanently empty with no
-            # indication anything went wrong. Forward it now as a token so
-            # it renders like a normal (if apologetic) response.
-            if tokens_sent == 0 and result.metadata.get("llm_generation_failed") and result.answer:
-                await self.send_message(message_type="token", content=result.answer)
+            # The answer is saved, and the chat takes the next question, from here on.
 
             # Send sources if available
-            if include_sources and result.rag_triggered and hasattr(result, "sources") and result.sources:
+            if question["include_sources"] and result.rag_triggered and result.sources:
                 sources = [
                     {
                         "index": i + 1,
@@ -462,16 +290,11 @@ Reply with ONLY the title, nothing else. No quotes, no explanations."""
                     }
                     for i, src in enumerate(result.sources)
                 ]
-                
-                await self.send_message(
-                    message_type="sources",
-                    data={"sources": sources},
-                )
-            
-            # Send metadata
+                await self.send_message("sources", data={"sources": sources}, request_id=request_id)
+
             processing_time = time.time() - start_time
             await self.send_message(
-                message_type="metadata",
+                "metadata",
                 data={
                     "request_id": request_id,
                     "rag_triggered": result.rag_triggered,
@@ -479,83 +302,159 @@ Reply with ONLY the title, nothing else. No quotes, no explanations."""
                     "model": self.config.rag.llm.model,
                     "rag_mode": rag_mode,
                     "processing_time": processing_time,
+                    **{key: result.metadata.get(key) for key in ("grounding", "grounded", "reranked")},
                 },
+                request_id=request_id,
             )
-            
-            # Send done signal
-            await self.send_message(
-                message_type="done",
-                data={
-                    "session_id": self.session_id,
-                    "processing_time": processing_time,
-                },
-            )
-            
+            if result.metadata.get("error"):
+                # Failures of the model are saved with the answer instead of raised
+                await self.send_error(result.metadata["error"], request_id=request_id)
+                return
+
+            stopped = result.metadata.get("stopped", False)
+            done = {"session_id": self.session_id, "processing_time": processing_time, "stopped": stopped}
+            await self.send_message("done", data=done, request_id=request_id)
+            if answer.stopped_by not in (None, self):
+                await answer.stopped_by.send_message("done", data=done, request_id=request_id)
             logger.info(
                 f"WebSocket message processed: {len(result.answer)} chars, "
                 f"RAG={result.rag_triggered}, {processing_time:.3f}s"
             )
-            
-            # Auto-generate title for first message
-            await self._maybe_generate_title(message)
-            
+
+            # Beside the loop: a slow title doesn't hold up the next question
+            if not stopped:
+                self._start(self._maybe_generate_title(message))
+
+        except ChatIsAnsweringError as e:
+            await self.send_error(str(e), code=409)
+        except OllamaNotReadyError as e:
+            await self.send_error(str(e), code=e.code)
         except Exception as e:
             logger.error(f"Failed to process message: {e}", exc_info=True)
-            # Stop streaming on error
-            if self._is_processing:
-                await self.stop_token_streaming()
-            await self.send_error(f"Failed to process message: {str(e)}")
-    
+            await self.send_error(f"Failed to process message: {str(e)}", request_id=request_id)
+
+    async def _read_question(self, message: str, options: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+        """The search mode, and the arguments of generate_chat_response() that come from the client."""
+        voice_mode = options.get("voice_mode", False)
+        # Voice mode can skip the search, for faster responses
+        if voice_mode and options.get("disable_rag", False):
+            rag_mode = "never"
+        else:
+            rag_mode = options.get("rag_mode") or self.config.rag.generation.rag_trigger_mode
+
+        files = options.get("files", [])
+        attachment = False
+        if files:
+            from src.utilities.file_parser import parse_multiple_files
+
+            logger.info(f"Processing {len(files)} uploaded file(s)")
+            try:
+                file_context, parsed = await asyncio.to_thread(
+                    parse_multiple_files, files, config=self.config, max_per_file=5000  # Limit chars per file
+                )
+            except Exception as e:
+                raise ValueError(f"the uploaded files can't be read: {e}") from e
+            if file_context:
+                message = f"{file_context}\n\n**User Question:**\n{message}"
+            attachment = any(file.get("text_length") for file in parsed)
+
+        question = {
+            "message": message,
+            "include_sources": options.get("include_sources", False),
+            "voice_mode": voice_mode,
+            "attachment": attachment,
+        }
+        if options.get("temperature") is not None:
+            question["temperature"] = options["temperature"]
+        logger.info(
+            f"Processing message in session {self.session_id}: '{message[:50]}...' "
+            f"(rag_mode={rag_mode}, sources={question['include_sources']}, files={len(files)})"
+        )
+        return rag_mode, question
+
+    async def _generate(self, request_id: str, **question) -> GenerationResult:
+        """
+        Generate the answer in a worker thread and send its words in order.
+
+        generate_chat_response() blocks for the whole answer, so on the event loop it would hold up
+        every other request, /health included. It saves the question and the answer itself.
+        """
+        words: ThreadSafeEventQueue[str] = ThreadSafeEventQueue()
+        words.bind_loop(asyncio.get_running_loop())
+
+        async def generate() -> GenerationResult:
+            try:
+                return await asyncio.to_thread(
+                    self.generator.generate_chat_response,
+                    session_id=self.session_id,
+                    session_manager=self.session_manager,
+                    on_token=words.put_threadsafe,
+                    request_id=request_id,
+                    stream=True,
+                    **question,
+                )
+            finally:
+                words.close()
+
+        answer = asyncio.create_task(generate())
+        while (word := await words.get()) is not None:
+            await self.send_message("token", word, request_id=request_id)
+        return await answer
+
     async def handle_ping(self):
         """Handle ping message (keepalive)."""
         await self.send_message(message_type="pong")
-    
+
     async def listen(self):
         """
         Main message loop - listen for incoming messages and handle them.
-        
+
         Runs until the connection is closed or an error occurs.
         """
         try:
             while self.connected:
                 # Receive message from client
                 raw_message = await self.websocket.receive_text()
-                
+
                 # Parse message
                 try:
                     data = json.loads(raw_message)
                     message_type = data.get("type", "message")
                     content = data.get("content")
                     options = data.get("data", {})
-                    
+
                     # Handle different message types
                     if message_type == "message":
                         if not content:
                             await self.send_error("Message content is required", code=400)
                             continue
-                        
-                        await self.handle_user_message(content, options)
-                    
+
+                        self._start(self.handle_user_message(content, options))
+                        await asyncio.sleep(0)  # it takes the chat now, so that a stop right behind it finds it
+
+                    elif message_type == "stop":
+                        stop_answer(self.session_id, stopped_by=self)
+
                     elif message_type == "ping":
                         await self.handle_ping()
-                    
+
                     else:
                         logger.warning(f"Unknown message type: {message_type}")
                         await self.send_error(f"Unknown message type: {message_type}", code=400)
-                
+
                 except json.JSONDecodeError:
                     logger.error(f"Invalid JSON received: {raw_message}")
                     await self.send_error("Invalid JSON format", code=400)
-                
+
         except WebSocketDisconnect:
             logger.info(f"Client disconnected from session: {self.session_id}")
             self.connected = False
-        
+
         except Exception as e:
             logger.error(f"WebSocket error in session {self.session_id}: {e}", exc_info=True)
             await self.send_error(f"WebSocket error: {str(e)}")
             self.connected = False
-        
+
         finally:
             await self.disconnect()
 
@@ -569,16 +468,16 @@ async def chat_websocket_endpoint(
 ):
     """
     WebSocket endpoint for real-time chat.
-    
+
     Compatible with HuggingFace chat-ui and standard WebSocket clients.
-    
+
     Args:
         websocket: WebSocket connection
         session_id: Chat session identifier
         session_manager: Session manager instance
         generator: Answer generator instance
         config: Configuration instance
-    
+
     Message format (client → server):
         {
             "type": "message",
@@ -589,13 +488,22 @@ async def chat_websocket_endpoint(
                 "temperature": 0.7
             }
         }
-    
+        {"type": "stop"}              # ends the chat's answer, whichever socket asked for it
+
     Message format (server → client):
         {
-            "type": "token",         # or "sources", "metadata", "done", "error"
+            "type": "token",         # "started" first, then "sources", "metadata", "done" or "error"
             "content": "Machine",     # token content (for type="token")
-            "data": {...}             # additional data
+            "data": {...},            # additional data
+            "request_id": "..."       # the answer it belongs to; the title and a refusal have none
         }
+
+    A refused question isn't saved. The error's data.code is 409 while the chat is still answering,
+    "ollama_off" or "model_missing".
+
+    An answer goes on, and is saved, when the socket closes. A chat takes one question at a time, and
+    is free as soon as its answer is stopped. "done" has data.stopped, and also goes to the socket
+    that stopped the answer. Nothing follows "error".
     """
     handler = ChatWebSocketHandler(
         websocket=websocket,
@@ -604,10 +512,10 @@ async def chat_websocket_endpoint(
         generator=generator,
         config=config,
     )
-    
+
     # Connect and verify session
     if not await handler.connect():
         return
-    
+
     # Start message loop
     await handler.listen()

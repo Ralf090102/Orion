@@ -13,6 +13,7 @@
 	import StopGeneratingBtn from "../StopGeneratingBtn.svelte";
 	import type { Model } from "$lib/types/Model";
 	import FileDropzone from "./FileDropzone.svelte";
+	import ReadyNotice from "./ReadyNotice.svelte";
 	import RetryBtn from "../RetryBtn.svelte";
 	import file2base64 from "$lib/utils/file2base64";
 	import { BACKEND_URL } from '$lib/utils/backendUrl';
@@ -27,6 +28,7 @@
 	import UploadedFile from "./UploadedFile.svelte";
 	import { useSettingsStore } from "$lib/stores/settings";
 	import { error } from "$lib/stores/errors";
+	import { askReadiness } from "$lib/stores/readiness.svelte";
 	import ModelSwitch from "./ModelSwitch.svelte";
 	import ModelParametersModal from "../ModelParametersModal.svelte";
 	import { routerExamples } from "$lib/constants/routerExamples";
@@ -52,6 +54,7 @@
 		messagesAlternatives?: Message["id"][][];
 		loading?: boolean;
 		pending?: boolean;
+		stillAnswering?: boolean;
 		shared?: boolean;
 		currentModel: Model;
 		models: Model[];
@@ -69,6 +72,7 @@
 		messagesAlternatives = [],
 		loading = false,
 		pending = false,
+		stillAnswering = false,
 		shared = false,
 		currentModel,
 		models,
@@ -156,6 +160,8 @@
 		}
 	};
 
+	// Retry and Edit ask the last question again
+	let lastQuestion = $derived(messages.map((m) => m.from).lastIndexOf("user"));
 	let lastMessage = $derived(browser && (messages.at(-1) as Message));
 	// Scroll signal includes tool updates and thinking blocks to trigger scroll on all content changes
 	let scrollSignal = $derived.by(() => {
@@ -259,6 +265,8 @@
 	});
 
 	let chatContainer: HTMLElement | undefined = $state();
+	// The box with what is above it (a notice, attached files) lies over the end of the chat
+	let boxHeight = $state(0);
 
 	// Force scroll to bottom when user sends a new message
 	// Pattern: user message + empty assistant message are added together
@@ -282,7 +290,7 @@
 	});
 
 	// Combined scroll dependency for the action
-	let scrollDependency = $derived({ signal: scrollSignal, forceReattach });
+	let scrollDependency = $derived({ signal: `${scrollSignal}:${boxHeight}`, forceReattach });
 
 	const settings = useSettingsStore();
 	let hideRouterExamples = $derived($settings.hidePromptExamples?.[currentModel.id] ?? false);
@@ -492,7 +500,7 @@
 			{/if}
 
 			{#if messages.length > 0}
-				<div class="flex h-max flex-col gap-8 pb-52">
+				<div class="flex h-max flex-col gap-8" style:padding-bottom="max(13rem, {boxHeight + 72}px)">
 					{#each messages as message, idx (message.id)}
 						<ChatMessage
 							{loading}
@@ -501,11 +509,15 @@
 							isAuthor={!shared}
 							readOnly={isReadOnly}
 							isLast={idx === messages.length - 1}
+							canRetry={idx >= lastQuestion}
 							bind:editMsdgId
 							onretry={(payload) => onretry?.(payload)}
 							onshowAlternateMsg={(payload) => onshowAlternateMsg?.(payload)}
 						/>
 					{/each}
+					{#if stillAnswering}
+						<p class="text-sm text-gray-500 dark:text-gray-400" role="status">Still answering…</p>
+					{/if}
 					{#if isReadOnly}
 						<ModelSwitch {models} {currentModel} />
 					{/if}
@@ -538,6 +550,7 @@
 	</div>
 
 	<div
+		bind:clientHeight={boxHeight}
 		class="pointer-events-none absolute inset-x-0 bottom-0 z-0 mx-auto flex w-full
 			max-w-3xl flex-col items-center justify-center bg-gradient-to-t from-white
 			via-white/100 to-white/0 px-3.5 pt-2 dark:border-gray-800
@@ -605,6 +618,12 @@
 					/>
 				{/if}
 			</div>
+			<ReadyNotice
+				onretry={() => {
+					askReadiness();
+					handleSubmit();
+				}}
+			/>
 			<form
 				tabindex="-1"
 				aria-label={isFileUploadEnabled ? "file dropzone" : undefined}

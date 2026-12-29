@@ -1,78 +1,10 @@
 <script lang="ts">
-	import { onMount } from "svelte";
+	import { onMount, type Snippet } from "svelte";
 	import CarbonSave from "~icons/carbon/save";
 	import CarbonReset from "~icons/carbon/reset";
 	import CarbonWarning from "~icons/carbon/warning";
 
 	import { BACKEND_URL } from '$lib/utils/backendUrl';
-
-	// Settings data - will be loaded from backend
-	let settings = $state({
-		embedding: {
-			model: "all-MiniLM-L12-v2",
-			batch_size: 64,
-			timeout: 30,
-			cache_embeddings: true
-		},
-		chunking: {
-			strategy: "recursive",
-			chunk_size: 512,
-			chunk_overlap: 128,
-			max_chunk_size: 512,
-			min_chunk_size: 256
-		},
-		retrieval: {
-			default_k: 5,
-			max_k: 20,
-			similarity_threshold: 0.2,
-			enable_reranking: true,
-			enable_hybrid_search: true,
-			semantic_weight: 0.8,
-			keyword_weight: 0.2,
-			enable_mmr: false,
-			mmr_diversity_bias: 0.5,
-			mmr_fetch_k: 20,
-			mmr_threshold: 0.475
-		},
-		reranker: {
-			model: "cross-encoder/ms-marco-MiniLM-L-6-v2",
-			batch_size: 16,
-			timeout: 30,
-			top_k: 10,
-			score_threshold: -3
-		},
-		generation: {
-			mode: "rag",
-			enable_citations: true,
-			citation_format: "[{index}]",
-			max_context_chunks: 5,
-			validate_citations: true,
-			expand_citations: false,
-			max_history_messages: 10,
-			enable_rag_augmentation: true,
-			rag_trigger_mode: "auto",
-			max_total_tokens: 4096,
-			reserve_tokens_for_response: 1024
-		},
-		vectorstore: {
-			collection_name: "orion_knowledge_base",
-			persist_directory: "./data/chroma-data",
-			distance_metric: "cosine",
-			batch_size: 64
-		},
-		gpu: {
-			enabled: false,
-			auto_detect: true,
-			preferred_device: "auto",
-			fallback_to_cpu: true
-		}
-	});
-
-	let saved = $state(false);
-	let loading = $state(false);
-	let error = $state<string | null>(null);
-	let reingestionWarning = $state(false);
-	let activeSection = $state('embedding');
 
 	const sections = [
 		{ id: 'embedding', label: 'Embedding' },
@@ -84,136 +16,184 @@
 		{ id: 'gpu', label: 'GPU' }
 	];
 
-	onMount(async () => {
-		await loadSettings();
-	});
+	// One group of values for each section
+	type Settings = Record<string, Record<string, any>>;
 
-	async function loadSettings() {
+	let settings = $state<Settings | null>(null);
+	let inUse = $state.raw<Settings>({}); // what the backend has, for when a save fails
+	let locked = $state<string[]>([]); // such as "retrieval.default_k"
+	let notice = $state<string | null>(null);
+	let gpuFound = $state(false);
+
+	let saved = $state<string | null>(null); // what is said about the last save, for a few seconds
+	let savedTimer: ReturnType<typeof setTimeout> | undefined;
+	let loading = $state(false);
+	let error = $state<string | null>(null);
+	let activeSection = $state('embedding');
+
+	onMount(loadSettings);
+
+	function show(answer: any) {
+		inUse = Object.fromEntries(sections.map(({ id }) => [id, answer[id]]));
+		settings = structuredClone(inUse);
+		locked = answer.locked;
+	}
+
+	async function request(path: string, options?: RequestInit) {
+		const response = await fetch(`${BACKEND_URL}${path}`, options);
+		if (response.ok) return response.json();
+
+		const { detail } = await response.json().catch(() => ({ detail: null }));
+		if (response.status >= 500 && settings) {
+			settings = structuredClone(inUse);
+		}
+		if (Array.isArray(detail)) {
+			// Values out of their range: [{ loc: ["body", "retrieval", "default_k"], msg }]
+			throw new Error(detail.map(({ loc, msg }) => `${loc.slice(1).join('.')}: ${msg}`).join('. '));
+		}
+		throw new Error(detail || response.statusText);
+	}
+
+	async function run(work: () => Promise<void>) {
+		loading = true;
+		error = null;
+		saved = null;
 		try {
-			loading = true;
-			error = null;
-			const [settingsRes, healthRes] = await Promise.all([
-				fetch(`${BACKEND_URL}/api/settings`),
-				fetch(`${BACKEND_URL}/health`),
-			]);
-			
-			if (!settingsRes.ok) {
-				throw new Error(`Failed to load settings: ${settingsRes.statusText}`);
-			}
-			
-			const data = await settingsRes.json();
-			settings = data;
-
-			// Auto-enable GPU if hardware is detected
-			if (healthRes.ok) {
-				const health = await healthRes.json();
-				if (health.gpu_available && !settings.gpu.enabled) {
-					settings.gpu.enabled = true;
-				}
-			}
+			await work();
 		} catch (err) {
-			error = err instanceof Error ? err.message : 'Failed to load settings';
-			console.error('Failed to load settings:', err);
+			error = err instanceof Error ? err.message : String(err);
+			console.error('Settings:', err);
 		} finally {
 			loading = false;
 		}
 	}
 
-	function scrollToSection(sectionId: string) {
-		activeSection = sectionId;
+	function sayItIsSaved(warnings: string[] = []) {
+		saved = ['Settings saved successfully.', ...warnings].join(' ');
+		clearTimeout(savedTimer);
+		savedTimer = setTimeout(() => {
+			saved = null;
+		}, warnings.length ? 8000 : 3000);
+	}
+
+	async function loadSettings() {
+		await run(async () => {
+			const answer = await request('/api/settings');
+			show(answer);
+			notice = answer.notice;
+		});
+		const health = await fetch(`${BACKEND_URL}/health`).then((r) => r.json()).catch(() => null);
+		gpuFound = !!health?.gpu_available;
 	}
 
 	async function saveSettings() {
-		loading = true;
-		error = null;
-		try {
-			const response = await fetch(`${BACKEND_URL}/api/settings`, {
+		await run(async () => {
+			const result = await request('/api/settings', {
 				method: 'PUT',
-				headers: {
-					'Content-Type': 'application/json',
-				},
+				headers: { 'Content-Type': 'application/json' },
 				body: JSON.stringify(settings),
 			});
-			
-			if (!response.ok) {
-				const errorData = await response.json().catch(() => ({}));
-				throw new Error(errorData.detail || `Failed to save settings: ${response.statusText}`);
-			}
-			
-			const result = await response.json();
-			
-			// Show success message
-			saved = true;
-			setTimeout(() => {
-				saved = false;
-			}, 3000);
-
-			// Show re-ingestion warning if embedding or chunking was updated
-			if (result.updated_categories && 
-				(result.updated_categories.includes('embedding') || 
-				 result.updated_categories.includes('chunking'))) {
-				reingestionWarning = true;
-				setTimeout(() => {
-					reingestionWarning = false;
-				}, 8000);
-			}
-
-			// Show warnings if any
-			if (result.warnings && result.warnings.length > 0) {
-				console.warn('Settings saved with warnings:', result.warnings);
-			}
-
-			// Show restart requirements if any
-			if (result.requires_restart && result.requires_restart.length > 0) {
-				console.info('Components requiring restart:', result.requires_restart);
-			}
-		} catch (err) {
-			error = err instanceof Error ? err.message : 'Failed to save settings';
-			console.error('Failed to save settings:', err);
-		} finally {
-			loading = false;
-		}
+			show(result.settings);
+			sayItIsSaved(result.warnings);
+		});
 	}
 
 	async function resetToDefaults() {
 		if (!confirm('Are you sure you want to reset all settings to defaults? This action cannot be undone.')) {
 			return;
 		}
-
-		loading = true;
-		error = null;
-		try {
-			const response = await fetch(`${BACKEND_URL}/api/settings/reset`, {
-				method: 'POST',
-				headers: {
-					'Content-Type': 'application/json',
-				},
-				body: JSON.stringify({}),
-			});
-			
-			if (!response.ok) {
-				throw new Error(`Failed to reset settings: ${response.statusText}`);
-			}
-			
-			// Reload settings from backend
-			await loadSettings();
-			
-			saved = true;
-			setTimeout(() => {
-				saved = false;
-			}, 3000);
-		} catch (err) {
-			error = err instanceof Error ? err.message : 'Failed to reset settings';
-			console.error('Failed to reset settings:', err);
-		} finally {
-			loading = false;
-		}
+		await run(async () => {
+			const result = await request('/api/settings/reset', { method: 'POST' });
+			show(result.settings);
+			sayItIsSaved();
+		});
 	}
+
+	const LABEL = "mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300";
+	const INPUT =
+		"w-full rounded-lg border border-gray-300 bg-white px-4 py-2 text-gray-900 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100 read-only:bg-gray-100 read-only:text-gray-500 disabled:cursor-not-allowed disabled:bg-gray-100 disabled:text-gray-500 dark:read-only:bg-gray-800 dark:read-only:text-gray-400 dark:disabled:bg-gray-800 dark:disabled:text-gray-400";
 </script>
 
 <svelte:head>
 	<title>RAG Settings - Orion</title>
 </svelte:head>
+
+{#snippet hintFor(name: string, hint?: string)}
+	{#if locked.includes(name)}
+		<p class="mt-1 text-xs text-amber-700 dark:text-amber-400">Set by an environment variable</p>
+	{:else if hint}
+		<p class="mt-1 text-xs text-gray-500">{hint}</p>
+	{/if}
+{/snippet}
+
+{#snippet field(values: Record<string, any>, category: string, name: string, label: string, options: { min?: number; max?: number; step?: number; hint?: string; placeholder?: string; readonly?: boolean } = {})}
+	{@const { hint, ...attributes } = options}
+	<div>
+		<label for="{category}-{name}" class={LABEL}>{label}</label>
+		{#if typeof inUse[category][name] === 'number'}
+			<input
+				type="number"
+				id="{category}-{name}"
+				bind:value={values[name]}
+				disabled={locked.includes(`${category}.${name}`)}
+				{...attributes}
+				class={INPUT}
+			/>
+		{:else}
+			<input
+				type="text"
+				id="{category}-{name}"
+				bind:value={values[name]}
+				disabled={!options.readonly && locked.includes(`${category}.${name}`)}
+				{...attributes}
+				class={INPUT}
+			/>
+		{/if}
+		{@render hintFor(`${category}.${name}`, hint)}
+	</div>
+{/snippet}
+
+{#snippet choice(values: Record<string, any>, category: string, name: string, label: string, options: Record<string, string>, hint?: string)}
+	<div>
+		<label for="{category}-{name}" class={LABEL}>{label}</label>
+		<select
+			id="{category}-{name}"
+			bind:value={values[name]}
+			disabled={locked.includes(`${category}.${name}`)}
+			class={INPUT}
+		>
+			{#each Object.entries(options) as [value, text]}
+				<option {value}>{text}</option>
+			{/each}
+		</select>
+		{@render hintFor(`${category}.${name}`, hint)}
+	</div>
+{/snippet}
+
+{#snippet toggle(values: Record<string, any>, category: string, name: string, label: string, hint?: string)}
+	<div>
+		<label class="flex items-center gap-2 cursor-pointer has-disabled:cursor-not-allowed has-disabled:opacity-60">
+			<input
+				type="checkbox"
+				id="{category}-{name}"
+				bind:checked={values[name]}
+				disabled={locked.includes(`${category}.${name}`)}
+				class="size-4 rounded border-gray-300 text-blue-600 focus:ring-2 focus:ring-blue-500/20"
+			/>
+			<span class="text-sm font-medium text-gray-700 dark:text-gray-300">{label}</span>
+		</label>
+		{@render hintFor(`${category}.${name}`, hint)}
+	</div>
+{/snippet}
+
+{#snippet section(title: string, content: Snippet)}
+	<section class="rounded-xl border border-gray-200 bg-white p-6 dark:border-gray-700 dark:bg-gray-800">
+		<h2 class="mb-4 text-lg font-semibold text-gray-900 dark:text-gray-100">{title}</h2>
+		<div class="flex flex-col gap-4">
+			{@render content()}
+		</div>
+	</section>
+{/snippet}
 
 <div class="flex h-full flex-col gap-y-6 overflow-y-auto px-5 py-8 sm:px-8">
 	<div>
@@ -238,716 +218,170 @@
 		</div>
 	</div>
 
-	<!-- Error Message -->
-	{#if error}
-		<div class="rounded-lg border border-red-200 bg-red-50 p-4 dark:border-red-800 dark:bg-red-900/20">
-			<div class="flex items-start gap-3">
-				<CarbonWarning class="size-5 text-red-600 dark:text-red-400 flex-shrink-0 mt-0.5" />
-				<div class="flex-1">
-					<h3 class="font-semibold text-red-900 dark:text-red-200 text-sm">
-						Error
-					</h3>
-					<p class="text-sm text-red-800 dark:text-red-300 mt-1">
-						{error}
-					</p>
-				</div>
-				<button
-					onclick={() => error = null}
-					class="text-red-600 hover:text-red-800 dark:text-red-400 dark:hover:text-red-200"
-				>
-					×
-				</button>
-			</div>
+	{#if notice}
+		<div role="status" class="flex items-start gap-3 rounded-lg border border-blue-200 bg-blue-50 p-4 text-sm text-blue-900 dark:border-blue-800 dark:bg-blue-900/20 dark:text-blue-200">
+			<p class="min-w-0 flex-1 break-words">{notice}</p>
+			<button type="button" aria-label="Close" onclick={() => (notice = null)} class="hover:opacity-70">×</button>
 		</div>
 	{/if}
 
 	<!-- Navigation Tabs -->
 	<div class="sticky top-0 z-10 -mx-5 sm:-mx-8 px-5 sm:px-8 bg-gray-50 dark:bg-gray-900 border-b border-gray-200 dark:border-gray-700 py-3">
 		<div class="flex gap-2 overflow-x-auto scrollbar-custom pb-1">
-			{#each sections as section}
+			{#each sections as { id, label }}
 				<button
 					type="button"
-					onclick={() => scrollToSection(section.id)}
-					class="px-4 py-2 rounded-lg text-sm font-medium whitespace-nowrap transition-colors {activeSection === section.id 
+					onclick={() => (activeSection = id)}
+					class="px-4 py-2 rounded-lg text-sm font-medium whitespace-nowrap transition-colors {activeSection === id 
 						? 'bg-blue-600 text-white dark:bg-blue-500' 
 						: 'bg-white text-gray-700 hover:bg-gray-100 dark:bg-gray-800 dark:text-gray-300 dark:hover:bg-gray-700'}"
 				>
-					{section.label}
+					{label}
 				</button>
 			{/each}
 		</div>
 	</div>
 
-	<form onsubmit={(e) => { e.preventDefault(); saveSettings(); }} class="flex flex-col gap-6">
-		<!-- Loading State -->
-		{#if loading && !settings.embedding}
-			<div class="flex items-center justify-center py-12">
-				<div class="text-center">
-					<div class="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600 mx-auto"></div>
-					<p class="mt-4 text-sm text-gray-600 dark:text-gray-400">Loading settings...</p>
-				</div>
+	{#snippet problem(title: string)}
+		<div role="alert" class="flex items-start gap-3 rounded-lg border border-red-200 bg-red-50 p-4 dark:border-red-800 dark:bg-red-900/20">
+			<CarbonWarning class="size-5 text-red-600 dark:text-red-400 flex-shrink-0 mt-0.5" />
+			<div class="min-w-0 flex-1">
+				<h3 class="font-semibold text-red-900 dark:text-red-200 text-sm">{title}</h3>
+				<p class="text-sm text-red-800 dark:text-red-300 mt-1 break-words">{error}</p>
 			</div>
+		</div>
+	{/snippet}
+
+	{#if !settings}
+		{#if error}
+			{@render problem("The settings couldn't be loaded")}
+			<button
+				type="button"
+				onclick={loadSettings}
+				class="self-start rounded-lg bg-blue-600 px-6 py-2 text-sm font-medium text-white hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600"
+			>
+				Try again
+			</button>
 		{:else}
-		<!-- Embedding Settings -->
+			<p class="py-12 text-center text-sm text-gray-600 dark:text-gray-400">Loading settings...</p>
+		{/if}
+	{:else}
+	{@const { embedding, chunking, retrieval, reranker, generation, vectorstore, gpu } = settings}
+	<!-- The backend checks the values, those of the other tabs too -->
+	<form novalidate onsubmit={(e) => { e.preventDefault(); saveSettings(); }} class="flex flex-col gap-6">
 		{#if activeSection === 'embedding'}
-		<section class="rounded-xl border border-gray-200 bg-white p-6 dark:border-gray-700 dark:bg-gray-800">
-			<h2 class="mb-4 text-lg font-semibold text-gray-900 dark:text-gray-100">Embedding</h2>
-			
-			<div class="flex flex-col gap-4">
-				<div>
-					<label for="embedding-model" class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
-						Model
-					</label>
-					<input
-						type="text"
-						id="embedding-model"
-						bind:value={settings.embedding.model}
-						class="w-full rounded-lg border border-gray-300 bg-white px-4 py-2 text-gray-900 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100"
-					/>
-					<p class="mt-1 text-xs text-gray-500">Embedding model for vector generation</p>
-				</div>
-
+			{#snippet content()}
+				{@render field(embedding, 'embedding', 'model', 'Model', { readonly: true, hint: 'Changing it needs a new index' })}
 				<div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
-					<div>
-						<label for="embedding-batch-size" class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
-							Batch Size
-						</label>
-						<input
-							type="number"
-							id="embedding-batch-size"
-							bind:value={settings.embedding.batch_size}
-							min="1"
-							max="256"
-							class="w-full rounded-lg border border-gray-300 bg-white px-4 py-2 text-gray-900 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100"
-						/>
-					</div>
-
-					<div>
-						<label for="embedding-timeout" class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
-							Timeout (seconds)
-						</label>
-						<input
-							type="number"
-							id="embedding-timeout"
-							bind:value={settings.embedding.timeout}
-							min="10"
-							class="w-full rounded-lg border border-gray-300 bg-white px-4 py-2 text-gray-900 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100"
-						/>
-					</div>
-
+					{@render field(embedding, 'embedding', 'batch_size', 'Batch Size', { min: 1, max: 256 })}
+					{@render field(embedding, 'embedding', 'timeout', 'Timeout (seconds)', { min: 10 })}
 					<div class="flex items-center">
-						<label class="flex items-center gap-2 cursor-pointer">
-							<input
-								type="checkbox"
-								bind:checked={settings.embedding.cache_embeddings}
-								class="size-4 rounded border-gray-300 text-blue-600 focus:ring-2 focus:ring-blue-500/20"
-							/>
-							<span class="text-sm font-medium text-gray-700 dark:text-gray-300">Cache Embeddings</span>
-						</label>
+						{@render toggle(embedding, 'embedding', 'cache_embeddings', 'Cache Embeddings')}
 					</div>
 				</div>
-			</div>
-		</section>
-		{/if}
-
-		<!-- Chunking Settings -->
-		{#if activeSection === 'chunking'}
-		<section class="rounded-xl border border-gray-200 bg-white p-6 dark:border-gray-700 dark:bg-gray-800">
-			<h2 class="mb-4 text-lg font-semibold text-gray-900 dark:text-gray-100">Chunking</h2>
-			
-			<div class="flex flex-col gap-4">
-				<div>
-					<label for="chunking-strategy" class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
-						Strategy
-					</label>
-					<select
-						id="chunking-strategy"
-						bind:value={settings.chunking.strategy}
-						class="w-full rounded-lg border border-gray-300 bg-white px-4 py-2 text-gray-900 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100"
-					>
-						<option value="recursive">Recursive</option>
-						<option value="semantic">Semantic</option>
-						<option value="smart">Smart</option>
-					</select>
-					<p class="mt-1 text-xs text-gray-500">Method for splitting documents into chunks</p>
-				</div>
-
+			{/snippet}
+			{@render section('Embedding', content)}
+		{:else if activeSection === 'chunking'}
+			{#snippet content()}
+				{@render choice(chunking, 'chunking', 'strategy', 'Strategy', { recursive: 'Recursive', semantic: 'Semantic', smart: 'Smart' }, 'Method for splitting documents into chunks')}
 				<div class="grid grid-cols-2 sm:grid-cols-4 gap-4">
-					<div>
-						<label for="chunk-size" class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
-							Chunk Size
-						</label>
-						<input
-							type="number"
-							id="chunk-size"
-							bind:value={settings.chunking.chunk_size}
-							min="100"
-							max="2048"
-							class="w-full rounded-lg border border-gray-300 bg-white px-4 py-2 text-gray-900 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100"
-						/>
-					</div>
-
-					<div>
-						<label for="chunk-overlap" class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
-							Chunk Overlap
-						</label>
-						<input
-							type="number"
-							id="chunk-overlap"
-							bind:value={settings.chunking.chunk_overlap}
-							min="0"
-							max="512"
-							class="w-full rounded-lg border border-gray-300 bg-white px-4 py-2 text-gray-900 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100"
-						/>
-					</div>
-
-					<div>
-						<label for="max-chunk-size" class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
-							Max Chunk Size
-						</label>
-						<input
-							type="number"
-							id="max-chunk-size"
-							bind:value={settings.chunking.max_chunk_size}
-							min="100"
-							max="4096"
-							class="w-full rounded-lg border border-gray-300 bg-white px-4 py-2 text-gray-900 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100"
-						/>
-					</div>
-
-					<div>
-						<label for="min-chunk-size" class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
-							Min Chunk Size
-						</label>
-						<input
-							type="number"
-							id="min-chunk-size"
-							bind:value={settings.chunking.min_chunk_size}
-							min="50"
-							max="1024"
-							class="w-full rounded-lg border border-gray-300 bg-white px-4 py-2 text-gray-900 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100"
-						/>
-					</div>
+					{@render field(chunking, 'chunking', 'chunk_size', 'Chunk Size', { min: 100, max: 2048 })}
+					{@render field(chunking, 'chunking', 'chunk_overlap', 'Chunk Overlap', { min: 0, max: 512 })}
+					{@render field(chunking, 'chunking', 'max_chunk_size', 'Max Chunk Size', { min: 100, max: 4096 })}
+					{@render field(chunking, 'chunking', 'min_chunk_size', 'Min Chunk Size', { min: 50, max: 1024 })}
 				</div>
-			</div>
-		</section>
-		{/if}
-
-		<!-- Retrieval Settings -->
-		{#if activeSection === 'retrieval'}
-		<section class="rounded-xl border border-gray-200 bg-white p-6 dark:border-gray-700 dark:bg-gray-800">
-			<h2 class="mb-4 text-lg font-semibold text-gray-900 dark:text-gray-100">Retrieval</h2>
-			
-			<div class="flex flex-col gap-4">
+			{/snippet}
+			{@render section('Chunking', content)}
+		{:else if activeSection === 'retrieval'}
+			{#snippet content()}
 				<div class="grid grid-cols-2 sm:grid-cols-4 gap-4">
-					<div>
-						<label for="default-k" class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
-							Default K
-						</label>
-						<input
-							type="number"
-							id="default-k"
-							bind:value={settings.retrieval.default_k}
-							min="1"
-							max="50"
-							class="w-full rounded-lg border border-gray-300 bg-white px-4 py-2 text-gray-900 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100"
-						/>
-						<p class="mt-1 text-xs text-gray-500">Documents to retrieve</p>
-					</div>
-
-					<div>
-						<label for="candidates" class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
-							Candidates
-						</label>
-						<input
-							type="number"
-							id="candidates"
-							bind:value={settings.retrieval.mmr_fetch_k}
-							min="1"
-							max="200"
-							class="w-full rounded-lg border border-gray-300 bg-white px-4 py-2 text-gray-900 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100"
-						/>
-						<p class="mt-1 text-xs text-gray-500">Passages the reranker picks from</p>
-					</div>
-
-					<div>
-						<label for="max-k" class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
-							Max K
-						</label>
-						<input
-							type="number"
-							id="max-k"
-							bind:value={settings.retrieval.max_k}
-							min="1"
-							max="100"
-							class="w-full rounded-lg border border-gray-300 bg-white px-4 py-2 text-gray-900 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100"
-						/>
-					</div>
-
-					<div>
-						<label for="similarity-threshold" class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
-							Similarity Threshold
-						</label>
-						<input
-							type="number"
-							id="similarity-threshold"
-							bind:value={settings.retrieval.similarity_threshold}
-							min="0"
-							max="1"
-							step="0.01"
-							class="w-full rounded-lg border border-gray-300 bg-white px-4 py-2 text-gray-900 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100"
-						/>
-					</div>
+					{@render field(retrieval, 'retrieval', 'default_k', 'Default K', { min: 1, max: 50, hint: 'Documents to retrieve' })}
+					{@render field(retrieval, 'retrieval', 'mmr_fetch_k', 'Candidates', { min: 1, max: 200, hint: 'Passages the reranker picks from' })}
+					{@render field(retrieval, 'retrieval', 'max_k', 'Max K', { min: 1, max: 100, hint: 'The most that Default K can be' })}
+					{@render field(retrieval, 'retrieval', 'similarity_threshold', 'Similarity Threshold', { min: 0, max: 1, step: 0.01 })}
 				</div>
-
 				<div class="flex flex-wrap gap-4">
-					<label class="flex items-center gap-2 cursor-pointer">
-						<input
-							type="checkbox"
-							bind:checked={settings.retrieval.enable_reranking}
-							class="size-4 rounded border-gray-300 text-blue-600 focus:ring-2 focus:ring-blue-500/20"
-						/>
-						<span class="text-sm font-medium text-gray-700 dark:text-gray-300">Enable Reranking</span>
-					</label>
-
-					<label class="flex items-center gap-2 cursor-pointer">
-						<input
-							type="checkbox"
-							bind:checked={settings.retrieval.enable_hybrid_search}
-							class="size-4 rounded border-gray-300 text-blue-600 focus:ring-2 focus:ring-blue-500/20"
-						/>
-						<span class="text-sm font-medium text-gray-700 dark:text-gray-300">Enable Hybrid Search</span>
-					</label>
-
-					<label class="flex items-center gap-2 cursor-pointer">
-						<input
-							type="checkbox"
-							bind:checked={settings.retrieval.enable_mmr}
-							class="size-4 rounded border-gray-300 text-blue-600 focus:ring-2 focus:ring-blue-500/20"
-						/>
-						<span class="text-sm font-medium text-gray-700 dark:text-gray-300">Enable MMR</span>
-					</label>
+					{@render toggle(retrieval, 'retrieval', 'enable_reranking', 'Enable Reranking', "Without it, Orion can hardly tell when your documents don't answer a question")}
+					{@render toggle(retrieval, 'retrieval', 'enable_hybrid_search', 'Enable Hybrid Search')}
+					{@render toggle(retrieval, 'retrieval', 'enable_mmr', 'Enable MMR')}
 				</div>
-
-				{#if settings.retrieval.enable_hybrid_search}
+				{#if retrieval.enable_hybrid_search}
 					<div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-						<div>
-							<label for="semantic-weight" class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
-								Semantic Weight
-							</label>
-							<input
-								type="number"
-								id="semantic-weight"
-								bind:value={settings.retrieval.semantic_weight}
-								min="0"
-								max="1"
-								step="0.1"
-								class="w-full rounded-lg border border-gray-300 bg-white px-4 py-2 text-gray-900 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100"
-							/>
-						</div>
-
-						<div>
-							<label for="keyword-weight" class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
-								Keyword Weight
-							</label>
-							<input
-								type="number"
-								id="keyword-weight"
-								bind:value={settings.retrieval.keyword_weight}
-								min="0"
-								max="1"
-								step="0.1"
-								class="w-full rounded-lg border border-gray-300 bg-white px-4 py-2 text-gray-900 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100"
-							/>
-						</div>
+						{@render field(retrieval, 'retrieval', 'semantic_weight', 'Semantic Weight', { min: 0, max: 1, step: 0.1 })}
+						{@render field(retrieval, 'retrieval', 'keyword_weight', 'Keyword Weight', { min: 0, max: 1, step: 0.1 })}
 					</div>
 				{/if}
-
-				{#if settings.retrieval.enable_mmr}
+				{#if retrieval.enable_mmr}
 					<div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-						<div>
-							<label for="mmr-diversity-bias" class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
-								MMR Diversity Bias
-							</label>
-							<input
-								type="number"
-								id="mmr-diversity-bias"
-								bind:value={settings.retrieval.mmr_diversity_bias}
-								min="0"
-								max="1"
-								step="0.1"
-								class="w-full rounded-lg border border-gray-300 bg-white px-4 py-2 text-gray-900 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100"
-							/>
-						</div>
-
-						<div>
-							<label for="mmr-threshold" class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
-								MMR Threshold
-							</label>
-							<input
-								type="number"
-								id="mmr-threshold"
-								bind:value={settings.retrieval.mmr_threshold}
-								min="0"
-								max="1"
-								step="0.01"
-								class="w-full rounded-lg border border-gray-300 bg-white px-4 py-2 text-gray-900 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100"
-							/>
-						</div>
+						{@render field(retrieval, 'retrieval', 'mmr_diversity_bias', 'MMR Diversity Bias', { min: 0, max: 1, step: 0.1 })}
+						{@render field(retrieval, 'retrieval', 'mmr_threshold', 'MMR Threshold', { min: 0, max: 1, step: 0.01 })}
 					</div>
 				{/if}
-			</div>
-		</section>
-		{/if}
-
-		<!-- Reranker Settings -->
-		{#if activeSection === 'reranker'}
-		<section class="rounded-xl border border-gray-200 bg-white p-6 dark:border-gray-700 dark:bg-gray-800">
-			<h2 class="mb-4 text-lg font-semibold text-gray-900 dark:text-gray-100">Reranker</h2>
-			
-			<div class="flex flex-col gap-4">
-				<div>
-					<label for="reranker-model" class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
-						Model
-					</label>
-					<input
-						type="text"
-						id="reranker-model"
-						bind:value={settings.reranker.model}
-						class="w-full rounded-lg border border-gray-300 bg-white px-4 py-2 text-gray-900 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100"
-					/>
-					<p class="mt-1 text-xs text-gray-500">Cross-encoder model for reranking</p>
-				</div>
-
+			{/snippet}
+			{@render section('Retrieval', content)}
+		{:else if activeSection === 'reranker'}
+			{#snippet content()}
+				{@render field(reranker, 'reranker', 'model', 'Model', { hint: 'Cross-encoder model for reranking' })}
 				<div class="grid grid-cols-2 sm:grid-cols-4 gap-4">
-					<div>
-						<label for="reranker-batch-size" class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
-							Batch Size
-						</label>
-						<input
-							type="number"
-							id="reranker-batch-size"
-							bind:value={settings.reranker.batch_size}
-							min="1"
-							max="128"
-							class="w-full rounded-lg border border-gray-300 bg-white px-4 py-2 text-gray-900 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100"
-						/>
-					</div>
-
-					<div>
-						<label for="reranker-timeout" class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
-							Timeout (seconds)
-						</label>
-						<input
-							type="number"
-							id="reranker-timeout"
-							bind:value={settings.reranker.timeout}
-							min="10"
-							class="w-full rounded-lg border border-gray-300 bg-white px-4 py-2 text-gray-900 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100"
-						/>
-					</div>
-
-					<div>
-						<label for="reranker-top-k" class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
-							Top K
-						</label>
-						<input
-							type="number"
-							id="reranker-top-k"
-							bind:value={settings.reranker.top_k}
-							min="1"
-							max="50"
-							class="w-full rounded-lg border border-gray-300 bg-white px-4 py-2 text-gray-900 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100"
-						/>
-					</div>
-
-					<div>
-						<label for="reranker-score-threshold" class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
-							Score Threshold
-						</label>
-						<input
-							type="number"
-							id="reranker-score-threshold"
-							bind:value={settings.reranker.score_threshold}
-							step="0.1"
-							class="w-full rounded-lg border border-gray-300 bg-white px-4 py-2 text-gray-900 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100"
-						/>
-						<p class="mt-1 text-xs text-gray-500">A logit, about -11 to 11</p>
-					</div>
+					{@render field(reranker, 'reranker', 'batch_size', 'Batch Size', { min: 1, max: 128 })}
+					{@render field(reranker, 'reranker', 'timeout', 'Timeout (seconds)', { min: 10 })}
+					{@render field(reranker, 'reranker', 'top_k', 'Top K', { min: 1, max: 50 })}
+					{@render field(reranker, 'reranker', 'score_threshold', 'Score Threshold', { step: 0.1, hint: 'A logit, about -11 to 11' })}
 				</div>
-			</div>
-		</section>
-		{/if}
-
-		<!-- Generation Settings -->
-		{#if activeSection === 'generation'}
-		<section class="rounded-xl border border-gray-200 bg-white p-6 dark:border-gray-700 dark:bg-gray-800">
-			<h2 class="mb-4 text-lg font-semibold text-gray-900 dark:text-gray-100">Generation</h2>
-			
-			<div class="flex flex-col gap-4">
+			{/snippet}
+			{@render section('Reranker', content)}
+		{:else if activeSection === 'generation'}
+			{#snippet content()}
 				<div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-					<div>
-						<label for="generation-mode" class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
-							Mode
-						</label>
-						<select
-							id="generation-mode"
-							bind:value={settings.generation.mode}
-							class="w-full rounded-lg border border-gray-300 bg-white px-4 py-2 text-gray-900 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100"
-						>
-							<option value="rag">RAG</option>
-							<option value="chat">Chat</option>
-						</select>
-					</div>
-
-					<div>
-						<label for="citation-format" class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
-							Citation Format
-						</label>
-						<input
-							type="text"
-							id="citation-format"
-							bind:value={settings.generation.citation_format}
-							class="w-full rounded-lg border border-gray-300 bg-white px-4 py-2 text-gray-900 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100"
-						/>
-					</div>
+					{@render choice(generation, 'generation', 'mode', 'Mode', { rag: 'RAG', chat: 'Chat' })}
+					{@render field(generation, 'generation', 'citation_format', 'Citation Format')}
 				</div>
-
 				<div class="flex flex-wrap gap-4">
-					<label class="flex items-center gap-2 cursor-pointer">
-						<input
-							type="checkbox"
-							bind:checked={settings.generation.enable_citations}
-							class="size-4 rounded border-gray-300 text-blue-600 focus:ring-2 focus:ring-blue-500/20"
-						/>
-						<span class="text-sm font-medium text-gray-700 dark:text-gray-300">Enable Citations</span>
-					</label>
-
-					<label class="flex items-center gap-2 cursor-pointer">
-						<input
-							type="checkbox"
-							bind:checked={settings.generation.validate_citations}
-							class="size-4 rounded border-gray-300 text-blue-600 focus:ring-2 focus:ring-blue-500/20"
-						/>
-						<span class="text-sm font-medium text-gray-700 dark:text-gray-300">Validate Citations</span>
-					</label>
-
-					<label class="flex items-center gap-2 cursor-pointer">
-						<input
-							type="checkbox"
-							bind:checked={settings.generation.expand_citations}
-							class="size-4 rounded border-gray-300 text-blue-600 focus:ring-2 focus:ring-blue-500/20"
-						/>
-						<span class="text-sm font-medium text-gray-700 dark:text-gray-300">Expand Citations</span>
-					</label>
-
-					<label class="flex items-center gap-2 cursor-pointer">
-						<input
-							type="checkbox"
-							bind:checked={settings.generation.enable_rag_augmentation}
-							class="size-4 rounded border-gray-300 text-blue-600 focus:ring-2 focus:ring-blue-500/20"
-						/>
-						<span class="text-sm font-medium text-gray-700 dark:text-gray-300">Enable RAG Augmentation</span>
-					</label>
+					{@render toggle(generation, 'generation', 'enable_citations', 'Enable Citations')}
+					{@render toggle(generation, 'generation', 'validate_citations', 'Validate Citations')}
+					{@render toggle(generation, 'generation', 'expand_citations', 'Expand Citations')}
+					{@render toggle(generation, 'generation', 'enable_rag_augmentation', 'Enable RAG Augmentation')}
 				</div>
-
 				<div class="grid grid-cols-2 sm:grid-cols-4 gap-4">
-					<div>
-						<label for="max-context-chunks" class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
-							Max Context Chunks
-						</label>
-						<input
-							type="number"
-							id="max-context-chunks"
-							bind:value={settings.generation.max_context_chunks}
-							min="1"
-							max="20"
-							class="w-full rounded-lg border border-gray-300 bg-white px-4 py-2 text-gray-900 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100"
-						/>
-					</div>
-
-					<div>
-						<label for="max-history-messages" class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
-							Max History Messages
-						</label>
-						<input
-							type="number"
-							id="max-history-messages"
-							bind:value={settings.generation.max_history_messages}
-							min="1"
-							max="50"
-							class="w-full rounded-lg border border-gray-300 bg-white px-4 py-2 text-gray-900 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100"
-						/>
-					</div>
-
-					<div>
-						<label for="max-total-tokens" class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
-							Max Total Tokens
-						</label>
-						<input
-							type="number"
-							id="max-total-tokens"
-							bind:value={settings.generation.max_total_tokens}
-							min="512"
-							max="32768"
-							step="512"
-							class="w-full rounded-lg border border-gray-300 bg-white px-4 py-2 text-gray-900 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100"
-						/>
-					</div>
-
-					<div>
-						<label for="reserve-tokens" class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
-							Reserve Tokens
-						</label>
-						<input
-							type="number"
-							id="reserve-tokens"
-							bind:value={settings.generation.reserve_tokens_for_response}
-							min="128"
-							max="4096"
-							step="128"
-							class="w-full rounded-lg border border-gray-300 bg-white px-4 py-2 text-gray-900 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100"
-						/>
-					</div>
+					{@render field(generation, 'generation', 'max_context_chunks', 'Max Context Chunks', { min: 1, max: 20 })}
+					{@render field(generation, 'generation', 'max_history_messages', 'Max History Messages', { min: 1, max: 50 })}
+					{@render field(generation, 'generation', 'max_total_tokens', 'Max Total Tokens', { min: 512, max: 32768, step: 512 })}
+					{@render field(generation, 'generation', 'reserve_tokens_for_response', 'Reserve Tokens', { min: 128, max: 4096, step: 128 })}
 				</div>
-
-				<div>
-					<label for="rag-trigger-mode" class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
-						RAG Trigger Mode
-					</label>
-					<select
-						id="rag-trigger-mode"
-						bind:value={settings.generation.rag_trigger_mode}
-						class="w-full rounded-lg border border-gray-300 bg-white px-4 py-2 text-gray-900 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100"
-					>
-						<option value="always">Always</option>
-						<option value="auto">Auto</option>
-						<option value="manual">Manual</option>
-						<option value="never">Never</option>
-					</select>
-				</div>
-			</div>
-		</section>
-		{/if}
-
-		<!-- Vector Store Settings -->
-		{#if activeSection === 'vectorstore'}
-		<section class="rounded-xl border border-gray-200 bg-white p-6 dark:border-gray-700 dark:bg-gray-800">
-			<h2 class="mb-4 text-lg font-semibold text-gray-900 dark:text-gray-100">Vector Store</h2>
-			
-			<div class="flex flex-col gap-4">
+				{@render choice(generation, 'generation', 'rag_trigger_mode', 'RAG Trigger Mode', { always: 'Always', auto: 'Auto', manual: 'Manual', never: 'Never' })}
+			{/snippet}
+			{@render section('Generation', content)}
+		{:else if activeSection === 'vectorstore'}
+			{#snippet content()}
 				<div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-					<div>
-						<label for="collection-name" class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
-							Collection Name
-						</label>
-						<input
-							type="text"
-							id="collection-name"
-							bind:value={settings.vectorstore.collection_name}
-							class="w-full rounded-lg border border-gray-300 bg-white px-4 py-2 text-gray-900 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100"
-						/>
-					</div>
-
-					<div>
-						<label for="persist-directory" class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
-							Persist Directory
-						</label>
-						<input
-							type="text"
-							id="persist-directory"
-							bind:value={settings.vectorstore.persist_directory}
-							class="w-full rounded-lg border border-gray-300 bg-white px-4 py-2 text-gray-900 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100"
-						/>
-					</div>
+					{@render field(vectorstore, 'vectorstore', 'collection_name', 'Collection Name')}
+					{@render field(vectorstore, 'vectorstore', 'persist_directory', 'Persist Directory', { readonly: true, hint: 'The folder of the index' })}
 				</div>
-
 				<div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-					<div>
-						<label for="distance-metric" class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
-							Distance Metric
-						</label>
-						<select
-							id="distance-metric"
-							bind:value={settings.vectorstore.distance_metric}
-							class="w-full rounded-lg border border-gray-300 bg-white px-4 py-2 text-gray-900 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100"
-						>
-							<option value="cosine">Cosine</option>
-							<option value="l2">L2 (Euclidean)</option>
-							<option value="ip">Inner Product</option>
-						</select>
-					</div>
-
-					<div>
-						<label for="vectorstore-batch-size" class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
-							Batch Size
-						</label>
-						<input
-							type="number"
-							id="vectorstore-batch-size"
-							bind:value={settings.vectorstore.batch_size}
-							min="1"
-							max="256"
-							class="w-full rounded-lg border border-gray-300 bg-white px-4 py-2 text-gray-900 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100"
-						/>
-					</div>
+					{@render choice(vectorstore, 'vectorstore', 'distance_metric', 'Distance Metric', { cosine: 'Cosine', l2: 'L2 (Euclidean)', ip: 'Inner Product' }, 'Counts after "Clear Knowledge Base", when the documents are ingested again')}
+					{@render field(vectorstore, 'vectorstore', 'batch_size', 'Batch Size', { min: 1, max: 256 })}
 				</div>
-			</div>
-		</section>
-		{/if}
-
-		<!-- GPU Settings -->
-		{#if activeSection === 'gpu'}
-		<section class="rounded-xl border border-gray-200 bg-white p-6 dark:border-gray-700 dark:bg-gray-800">
-			<h2 class="mb-4 text-lg font-semibold text-gray-900 dark:text-gray-100">GPU Acceleration</h2>
-			
-			<div class="flex flex-col gap-4">
+			{/snippet}
+			{@render section('Vector Store', content)}
+		{:else if activeSection === 'gpu'}
+			{#snippet content()}
 				<div class="flex flex-wrap gap-4">
-					<label class="flex items-center gap-2 cursor-pointer">
-						<input
-							type="checkbox"
-							bind:checked={settings.gpu.enabled}
-							class="size-4 rounded border-gray-300 text-blue-600 focus:ring-2 focus:ring-blue-500/20"
-						/>
-						<span class="text-sm font-medium text-gray-700 dark:text-gray-300">Enable GPU</span>
-					</label>
-
-					<label class="flex items-center gap-2 cursor-pointer">
-						<input
-							type="checkbox"
-							bind:checked={settings.gpu.auto_detect}
-							class="size-4 rounded border-gray-300 text-blue-600 focus:ring-2 focus:ring-blue-500/20"
-						/>
-						<span class="text-sm font-medium text-gray-700 dark:text-gray-300">Auto Detect</span>
-					</label>
-
-					<label class="flex items-center gap-2 cursor-pointer">
-						<input
-							type="checkbox"
-							bind:checked={settings.gpu.fallback_to_cpu}
-							class="size-4 rounded border-gray-300 text-blue-600 focus:ring-2 focus:ring-blue-500/20"
-						/>
-						<span class="text-sm font-medium text-gray-700 dark:text-gray-300">Fallback to CPU</span>
-					</label>
+					{@render toggle(gpu, 'gpu', 'enabled', 'Enable GPU', gpuFound ? 'This computer has a GPU that Orion can use' : undefined)}
+					{@render toggle(gpu, 'gpu', 'auto_detect', 'Auto Detect')}
+					{@render toggle(gpu, 'gpu', 'fallback_to_cpu', 'Fallback to CPU')}
 				</div>
-
-				<div>
-					<label for="preferred-device" class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
-						Preferred Device
-					</label>
-					<input
-						type="text"
-						id="preferred-device"
-						bind:value={settings.gpu.preferred_device}
-						placeholder="auto, cpu, cuda:0, etc."
-						class="w-full rounded-lg border border-gray-300 bg-white px-4 py-2 text-gray-900 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100"
-					/>
-					<p class="mt-1 text-xs text-gray-500">Device identifier (auto, cpu, cuda:0, etc.)</p>
-				</div>
-			</div>
-		</section>
+				{@render field(gpu, 'gpu', 'preferred_device', 'Preferred Device', { placeholder: 'auto, cpu, cuda:0, etc.', hint: 'Device identifier (auto, cpu, cuda:0, etc.)' })}
+			{/snippet}
+			{@render section('GPU Acceleration', content)}
 		{/if}
 
+		{#if error}
+			{@render problem("Not saved")}
+		{:else if saved}
+			<div role="status" class="rounded-lg border border-green-200 bg-green-50 p-4 text-sm text-green-800 dark:border-green-800 dark:bg-green-900/20 dark:text-green-400 flex items-center gap-2">
+				<CarbonSave class="size-4 flex-shrink-0" />
+				{saved}
+			</div>
 		{/if}
 
 		<!-- Action Buttons -->
@@ -955,7 +389,8 @@
 			<button
 				type="button"
 				onclick={resetToDefaults}
-				class="flex items-center gap-2 rounded-lg border border-gray-300 bg-white px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-300 dark:hover:bg-gray-600"
+				disabled={loading}
+				class="flex items-center gap-2 rounded-lg border border-gray-300 bg-white px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-300 dark:hover:bg-gray-600"
 			>
 				<CarbonReset class="size-4" />
 				Reset to Defaults
@@ -970,22 +405,6 @@
 				{loading ? 'Saving...' : 'Save Settings'}
 			</button>
 		</div>
-
-		{#if saved}
-			<div class="rounded-lg border border-green-200 bg-green-50 p-4 text-sm text-green-800 dark:border-green-800 dark:bg-green-900/20 dark:text-green-400 flex items-center gap-2">
-				<CarbonSave class="size-4" />
-				Settings saved successfully
-			</div>
-		{/if}
 	</form>
+	{/if}
 </div>
-
-<!-- Re-ingestion Warning Popup -->
-{#if reingestionWarning}
-	<div class="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 animate-fade-in">
-		<div class="rounded-lg border border-blue-300 bg-blue-600 shadow-lg px-4 py-3 text-sm text-white flex items-center gap-2 max-w-md">
-			<CarbonWarning class="size-4 flex-shrink-0" />
-			<span>To see changes, re-ingesting is required</span>
-		</div>
-	</div>
-{/if}

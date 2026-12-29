@@ -2,20 +2,24 @@
 Models API endpoints for managing LLM models
 """
 
+import asyncio
 import logging
-from fastapi import APIRouter, Depends, HTTPException, status
-import ollama
 
+import ollama
+from fastapi import APIRouter, Depends, HTTPException, status
+
+from backend import saved_settings
+from backend.api.settings import refusals
+from backend.dependencies import get_config_dependency
 from backend.models.models import (
     ModelConfig,
-    UpdateModelRequest,
-    UpdateLLMConfigRequest,
     ModelsListResponse,
     OllamaModelInfo,
+    UpdateLLMConfigRequest,
+    UpdateModelRequest,
 )
-from backend.dependencies import get_config_dependency
-from src.utilities.config import OrionConfig
 from src.core.llm import check_ollama_connection
+from src.utilities.config import OrionConfig
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -32,13 +36,13 @@ router = APIRouter()
 async def get_model_config(config: OrionConfig = Depends(get_config_dependency)):
     """
     Get the current LLM model configuration.
-    
+
     Args:
         config: Singleton config instance (injected)
-    
+
     Returns:
         ModelConfig with current model settings from OrionConfig
-        
+
     Raises:
         HTTPException: If configuration cannot be loaded
     """
@@ -52,7 +56,7 @@ async def get_model_config(config: OrionConfig = Depends(get_config_dependency))
             timeout=config.rag.llm.timeout,
             system_prompt=config.rag.llm.system_prompt,
         )
-        
+
     except Exception as e:
         logger.error(f"Failed to get model configuration: {e}", exc_info=True)
         raise HTTPException(
@@ -69,42 +73,36 @@ async def get_model_config(config: OrionConfig = Depends(get_config_dependency))
     tags=["Models"],
     response_model=ModelConfig,
 )
-async def update_model_config(
-    request: UpdateModelRequest,
-    config: OrionConfig = Depends(get_config_dependency)
-):
+async def update_model_config(request: UpdateModelRequest, config: OrionConfig = Depends(get_config_dependency)):
     """
     Update the active LLM model.
-    
+
     Args:
         request: UpdateModelRequest with new model name
         config: Singleton config instance (injected)
-        
+
     Returns:
         Updated ModelConfig
-        
+
     Raises:
         HTTPException: If update fails or Ollama is not available
     """
     try:
         # Check if Ollama is running
-        if not check_ollama_connection():
+        if not await asyncio.to_thread(check_ollama_connection):
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="Ollama service is not running. Please start Ollama first.",
             )
-        
+
         # Verify the model exists in Ollama
         try:
-            models_response = ollama.list()
+            models_response = await asyncio.to_thread(ollama.list)
             available_models = []
-            
-            if hasattr(models_response, 'models'):
-                available_models = [
-                    getattr(model, 'model', getattr(model, 'name', ''))
-                    for model in models_response.models
-                ]
-            
+
+            if hasattr(models_response, "models"):
+                available_models = [getattr(model, "model", getattr(model, "name", "")) for model in models_response.models]
+
             if request.model not in available_models:
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
@@ -115,12 +113,12 @@ async def update_model_config(
         except Exception as e:
             logger.warning(f"Could not verify model existence: {e}")
             # Continue anyway - user might know better
-        
-        # Update the singleton config instance
-        config.rag.llm.model = request.model
-        
+
+        with refusals():
+            saved_settings.change(config, {"llm": {"model": request.model}})
+
         logger.info(f"✅ Updated active LLM model to: {request.model}")
-        
+
         return ModelConfig(
             model=config.rag.llm.model,
             base_url=config.rag.llm.base_url,
@@ -130,7 +128,7 @@ async def update_model_config(
             timeout=config.rag.llm.timeout,
             system_prompt=config.rag.llm.system_prompt,
         )
-        
+
     except HTTPException:
         raise
     except Exception as e:
@@ -149,83 +147,46 @@ async def update_model_config(
     tags=["Models"],
     response_model=ModelConfig,
 )
-async def update_llm_parameters(
-    request: UpdateLLMConfigRequest,
-    config: OrionConfig = Depends(get_config_dependency)
-):
+async def update_llm_parameters(request: UpdateLLMConfigRequest, config: OrionConfig = Depends(get_config_dependency)):
     """
     Update LLM configuration parameters.
-    
+
     Allows updating:
     - temperature: Text generation randomness (0.0-2.0)
     - top_p: Nucleus sampling parameter (0.0-1.0)
-    - max_tokens: Maximum tokens to generate (null for unlimited)
+    - max_tokens: Maximum tokens to generate (null for unlimited, left out for no change)
     - timeout: Request timeout in seconds
     - system_prompt: System prompt for the LLM
-    
+
     Does NOT update:
     - model: Use PATCH /api/models/config instead
     - base_url: Should remain localhost:11434
-    
+
     Args:
         request: UpdateLLMConfigRequest with optional parameters to update
         config: Singleton config instance (injected)
-        
+
     Returns:
         Updated ModelConfig with all current settings
-        
+
     Raises:
-        HTTPException: If validation fails or update fails
+        HTTPException: If validation fails, a value is set by an environment variable (409), or it can't be saved
     """
     try:
-        # Update only the provided fields
-        if request.temperature is not None:
-            if not 0.0 <= request.temperature <= 2.0:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="Temperature must be between 0.0 and 2.0"
-                )
-            config.rag.llm.temperature = request.temperature
-            logger.info(f"Updated temperature to: {request.temperature}")
-        
-        if request.top_p is not None:
-            if not 0.0 <= request.top_p <= 1.0:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="top_p must be between 0.0 and 1.0"
-                )
-            config.rag.llm.top_p = request.top_p
-            logger.info(f"Updated top_p to: {request.top_p}")
-        
-        if request.max_tokens is not None:
-            if request.max_tokens < 1:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="max_tokens must be at least 1 (or null for unlimited)"
-                )
-            config.rag.llm.max_tokens = request.max_tokens
-            logger.info(f"Updated max_tokens to: {request.max_tokens}")
-        
-        if request.timeout is not None:
-            if request.timeout < 1:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="timeout must be at least 1 second"
-                )
-            config.rag.llm.timeout = request.timeout
-            logger.info(f"Updated timeout to: {request.timeout}")
-        
-        if request.system_prompt is not None:
-            if not request.system_prompt.strip():
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="system_prompt cannot be empty"
-                )
-            config.rag.llm.system_prompt = request.system_prompt
-            logger.info(f"Updated system_prompt")
-        
+        # max_tokens is the only one that can be null, for no limit
+        values = {
+            name: value
+            for name, value in request.model_dump(exclude_unset=True).items()
+            if value is not None or name == "max_tokens"
+        }
+        if not values.get("system_prompt", "a prompt").strip():
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="system_prompt cannot be empty")
+
+        with refusals():
+            saved_settings.change(config, {"llm": values})
+
         logger.info("✅ LLM configuration parameters updated successfully")
-        
+
         # Return complete updated configuration
         return ModelConfig(
             model=config.rag.llm.model,
@@ -236,7 +197,7 @@ async def update_llm_parameters(
             timeout=config.rag.llm.timeout,
             system_prompt=config.rag.llm.system_prompt,
         )
-        
+
     except HTTPException:
         raise
     except Exception as e:
@@ -255,23 +216,23 @@ async def update_llm_parameters(
     tags=["Models"],
     response_model=ModelsListResponse,
 )
-async def list_models(config: OrionConfig = Depends(get_config_dependency)):
+def list_models(config: OrionConfig = Depends(get_config_dependency)):
     """
     List all available Ollama models and show which one is currently active.
-    
+
     Args:
         config: Singleton config instance (injected)
-    
+
     Returns detailed information about each installed model including:
     - Model name
     - Model ID (digest)
     - Size
     - Modified date
     - Current active model indicator
-    
+
     Returns:
         ModelsListResponse with models list and current active model
-        
+
     Raises:
         HTTPException: If Ollama is not available or request fails
     """
@@ -282,48 +243,50 @@ async def list_models(config: OrionConfig = Depends(get_config_dependency)):
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="Ollama service is not running. Please start Ollama first.",
             )
-        
+
         # Get current active model from singleton config
         current_model = config.rag.llm.model
-        
+
         # Get models from Ollama
         models_response = ollama.list()
-        
+
         models_list = []
-        
+
         # Parse the response
-        if hasattr(models_response, 'models'):
+        if hasattr(models_response, "models"):
             for model in models_response.models:
                 # Get modified_at and convert datetime to string if needed
-                modified_at = getattr(model, 'modified_at', None)
-                if modified_at and hasattr(modified_at, 'isoformat'):
+                modified_at = getattr(model, "modified_at", None)
+                if modified_at and hasattr(modified_at, "isoformat"):
                     # It's a datetime object, convert to ISO string
                     modified_str = modified_at.isoformat()
                 else:
                     # Already a string or None
                     modified_str = modified_at
-                
+
                 model_info = OllamaModelInfo(
-                    name=getattr(model, 'model', getattr(model, 'name', 'unknown')),
-                    id=getattr(model, 'digest', 'unknown')[:12],  # Short digest like CLI
-                    size=_format_size(getattr(model, 'size', 0)),
-                    size_bytes=getattr(model, 'size', 0),
+                    name=getattr(model, "model", getattr(model, "name", "unknown")),
+                    id=getattr(model, "digest", "unknown")[:12],  # Short digest like CLI
+                    size=_format_size(getattr(model, "size", 0)),
+                    size_bytes=getattr(model, "size", 0),
                     modified=modified_str,
                     details={
-                        "format": getattr(model, 'details', {}).get('format') if hasattr(model, 'details') else None,
-                        "family": getattr(model, 'details', {}).get('family') if hasattr(model, 'details') else None,
-                        "parameter_size": getattr(model, 'details', {}).get('parameter_size') if hasattr(model, 'details') else None,
-                    }
+                        "format": getattr(model, "details", {}).get("format") if hasattr(model, "details") else None,
+                        "family": getattr(model, "details", {}).get("family") if hasattr(model, "details") else None,
+                        "parameter_size": (
+                            getattr(model, "details", {}).get("parameter_size") if hasattr(model, "details") else None
+                        ),
+                    },
                 )
                 models_list.append(model_info)
-        
+
         return ModelsListResponse(
             status="success",
             current_model=current_model,
             total_models=len(models_list),
             models=models_list,
         )
-        
+
     except HTTPException:
         raise
     except Exception as e:
@@ -337,18 +300,18 @@ async def list_models(config: OrionConfig = Depends(get_config_dependency)):
 def _format_size(size_bytes: int) -> str:
     """
     Format byte size to human-readable format (matches Ollama CLI output).
-    
+
     Args:
         size_bytes: Size in bytes
-        
+
     Returns:
         Formatted size string (e.g., "4.4 GB", "274 MB")
     """
     if size_bytes < 1024:
         return f"{size_bytes} B"
-    elif size_bytes < 1024 ** 2:
+    elif size_bytes < 1024**2:
         return f"{size_bytes / 1024:.1f} KB"
-    elif size_bytes < 1024 ** 3:
+    elif size_bytes < 1024**3:
         return f"{size_bytes / (1024 ** 2):.0f} MB"
     else:
         return f"{size_bytes / (1024 ** 3):.1f} GB"

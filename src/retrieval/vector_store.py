@@ -3,12 +3,17 @@ Chroma vector database operations for Orion.
 Handles document storage, retrieval, and index management.
 """
 
+import hashlib
+import os
+import threading
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import datetime
+from enum import Enum
+from functools import cached_property
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
-from enum import Enum
-from datetime import datetime
-import hashlib
-import uuid
 
 # chromadb is imported lazily inside _initialize_client(), its sole use site,
 # rather than here -- this module is on backend/app.py's unconditional
@@ -28,6 +33,9 @@ from src.utilities.utils import (
 if TYPE_CHECKING:
     from src.utilities.config import OrionConfig
 
+# One at a time: Chroma hands a second thread the connection before it is ready, and two can't create the collection
+_opening = threading.Lock()
+
 
 class FileType(str, Enum):
     """Supported file types for ingestion."""
@@ -42,7 +50,6 @@ class FileType(str, Enum):
     # Office documents
     PDF = "pdf"
     DOCX = "docx"
-    DOC = "doc"
     PPTX = "pptx"
     XLSX = "xlsx"
 
@@ -78,7 +85,6 @@ SUPPORTED_TEXT_TYPES = {
     FileType.XML,
     FileType.PDF,
     FileType.DOCX,
-    FileType.DOC,
     FileType.PPTX,
     FileType.XLSX,
     FileType.PY,
@@ -103,6 +109,46 @@ FUTURE_MULTIMEDIA_TYPES = {
 }
 
 
+def document_id(file_path: str | Path) -> str:
+    """A document is its full path, however it is written: on Windows C:\\X\\a.txt and c:\\x\\A.TXT are one."""
+    return _id_of_stored_path(str(Path(file_path).resolve()))
+
+
+def _id_of_stored_path(source_file: str) -> str:
+    # No resolve() here: a stored path is resolved already, and its drive may be asleep or gone
+    return hashlib.sha256(os.fsencode(os.path.normcase(source_file))).hexdigest()[:16]
+
+
+PASSAGES_AT_ONCE = 50
+
+_changing = threading.Lock()
+
+
+def _in_parts(count: int, change: Callable[[slice], None]) -> None:
+    """
+    Write or delete many passages, a part at a time.
+
+    Chroma holds Python's lock while it does so, for a whole second with 1,500 passages. The rest of the
+    app needs the lock several times for a single answer, hence the pause, in which nobody else writes.
+    """
+    for start in range(0, count, PASSAGES_AT_ONCE):
+        end = start + PASSAGES_AT_ONCE
+        with _changing:
+            change(slice(start, end))
+            if end < count:
+                time.sleep(0.01)
+
+
+@dataclass
+class StoredDocument:
+    """What the index knows about one file."""
+
+    id: str
+    path: str
+    ingested_at: str = ""
+    passage_ids: list[str] = field(default_factory=list)
+
+
 class ChromaVectorStore:
     """
     Manages Chroma vector database operations for Orion.
@@ -110,7 +156,7 @@ class ChromaVectorStore:
     Handles document storage, retrieval, and persistence
     """
 
-    def __init__(self, config: Optional["OrionConfig"] = None, knowledge_base_paths: Optional[list[str]] = None):
+    def __init__(self, config: Optional["OrionConfig"] = None, knowledge_base_paths: list[str] | None = None):
         """
         Initialize Chroma vector store.
 
@@ -135,8 +181,9 @@ class ChromaVectorStore:
         # Normalize paths
         self.knowledge_base_paths = [str(Path(p).resolve()) for p in self.knowledge_base_paths]
 
-        self._initialize_client()
-        self._get_or_create_collection()
+        with _opening:
+            self._initialize_client()
+            self._get_or_create_collection()
 
     def _initialize_client(self) -> None:
         """Initialize Chroma client and ensure persistence directory exists."""
@@ -154,6 +201,7 @@ class ChromaVectorStore:
             settings = Settings(
                 persist_directory=str(persist_dir),
                 anonymized_telemetry=False,
+                chroma_product_telemetry_impl="src.retrieval.chroma_events.NoEvents",
             )
 
             # Create persistent client
@@ -164,6 +212,22 @@ class ChromaVectorStore:
         except Exception as e:
             log_error(f"Failed to initialize Chroma client: {e}", config=self.config)
             raise
+
+    @property
+    def distance_metric(self) -> str:
+        """The one that this index was made with. A changed setting counts for the next one."""
+        return (self.collection.metadata or {}).get("hnsw:space", "l2")  # Chroma's own default
+
+    def use_configured_metric(self) -> None:
+        """
+        Make an empty index anew if another metric is configured now. One with documents keeps its own.
+
+        Only within a change (see one_change() in src/core/ingest.py): another one may be about to write into it.
+        """
+        if self.distance_metric != self.vectorstore_config.distance_metric and self.collection.count() == 0:
+            with _opening:
+                self.client.delete_collection(name=self._collection_name)
+                self._get_or_create_collection()
 
     def _get_or_create_collection(self) -> None:
         """Get existing collection or create a new one."""
@@ -191,7 +255,7 @@ class ChromaVectorStore:
                 log_error(f"Failed to create collection: {e}", config=self.config)
                 raise
 
-    def scan_directories(self, file_types: Optional[set[FileType]] = None) -> list[Path]:
+    def scan_directories(self, file_types: set[FileType] | None = None) -> list[Path]:
         """
         Recursively scan all knowledge base directories for supported files.
 
@@ -225,7 +289,9 @@ class ChromaVectorStore:
 
         # Remove duplicates and sort
         discovered_files = sorted(set(discovered_files))
-        log_info(f"Discovered {len(discovered_files)} files across {len(self.knowledge_base_paths)} directories", config=self.config)
+        log_info(
+            f"Discovered {len(discovered_files)} files across {len(self.knowledge_base_paths)} directories", config=self.config
+        )
 
         return discovered_files
 
@@ -246,88 +312,40 @@ class ChromaVectorStore:
         except ValueError:
             return FileType.UNKNOWN
 
-    @staticmethod
-    def compute_file_hash(file_path: Path) -> str:
+    def create_passage_metadata(
+        self, file_path: str | Path, file_hash: str, from_loader: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
         """
-        Compute SHA256 hash of file for change detection.
-
-        Args:
-            file_path: Path to the file
-
-        Returns:
-            Hexadecimal hash string
-        """
-        sha256 = hashlib.sha256()
-        try:
-            with open(file_path, "rb") as f:
-                for chunk in iter(lambda: f.read(8192), b""):
-                    sha256.update(chunk)
-            return sha256.hexdigest()
-        except Exception:
-            # Fallback to timestamp-based hash if file can't be read
-            return hashlib.sha256(str(file_path.stat().st_mtime).encode()).hexdigest()
-
-    def create_document_metadata(
-        self,
-        file_path: Path,
-        chunk_index: int = 0,
-        total_chunks: int = 1,
-        extra_metadata: Optional[dict[str, Any]] = None,
-    ) -> dict[str, Any]:
-        """
-        Create standardized metadata for a document chunk.
+        Create the metadata of a file's passages.
 
         Args:
             file_path: Path to the source file
-            chunk_index: Index of this chunk (0-based)
-            total_chunks: Total number of chunks from this file
-            extra_metadata: Additional metadata fields (for future multimedia support)
+            file_hash: Hash of the content the passages were made from
+            from_loader: For each passage what the loader knows about it, such as the page
 
         Returns:
-            Metadata dictionary compatible with Chroma
+            One metadata dictionary per passage, compatible with Chroma
         """
-        # Normalize and resolve the file path to ensure consistent stored paths
         file_path = Path(file_path).resolve()
         file_type = self.get_file_type(file_path)
-        file_hash = self.compute_file_hash(file_path)
         stats = file_path.stat()
 
-        # Base metadata
-        metadata = {
-            # File identification
+        of_the_file = {
+            "document_id": document_id(file_path),
             "source_file": str(file_path),
             "file_name": file_path.name,
             "file_type": file_type.value,
             "file_hash": file_hash,
             "file_size_bytes": stats.st_size,
-
-            # Chunking information
-            "chunk_index": chunk_index,
-            "total_chunks": total_chunks,
-
-            # Timestamps
+            "total_chunks": len(from_loader),
             "ingested_at": datetime.now().isoformat(),
             "modified_at": datetime.fromtimestamp(stats.st_mtime).isoformat(),
-
-            # Directory context
             "parent_directory": str(file_path.parent),
             "relative_path": self._get_relative_path(file_path),
-
-            # Content type classification
             "is_multimedia": file_type in FUTURE_MULTIMEDIA_TYPES,
             "is_text_based": file_type in SUPPORTED_TEXT_TYPES,
         }
-
-        # Future-ready: Add multimedia-specific metadata if provided
-        if extra_metadata:
-            # These fields can be used for MP4, MP3, images, etc.
-            # Examples: duration, codec, resolution, artist, album, etc.
-            metadata.update({
-                k: v for k, v in extra_metadata.items()
-                if k not in metadata  # Don't override base fields
-            })
-
-        return metadata
+        return [{**extra, **of_the_file, "chunk_index": index} for index, extra in enumerate(from_loader)]
 
     def _get_relative_path(self, file_path: Path) -> str:
         """
@@ -349,58 +367,109 @@ class ChromaVectorStore:
         # Not in any KB path, return full path
         return str(file_path)
 
-    def add_documents(
-        self,
-        documents: list[str],
-        embeddings: list[list[float]],
-        metadatas: list[dict[str, Any]],
-        ids: list[str] | None = None,
+    @cached_property
+    def _passages_before_v2(self) -> dict[str, list[str]]:
+        """Passages without a document_id in their metadata, by the document they belong to. No new ones appear."""
+        stored = self.collection.get(include=["metadatas"])
+        found: dict[str, list[str]] = {}
+        for passage_id, metadata in zip(stored["ids"], stored["metadatas"]):
+            if metadata and "document_id" not in metadata and metadata.get("source_file"):
+                found.setdefault(_id_of_stored_path(metadata["source_file"]), []).append(passage_id)
+        return found
+
+    def _passages_of(self, document: str, include: list[str]) -> dict[str, Any]:
+        """Chroma's answer for all passages of a document."""
+        ids = self.collection.get(where={"document_id": document}, include=[])["ids"]
+        ids += self._passages_before_v2.get(document, [])
+        return self.collection.get(ids=ids, include=include) if ids else {"ids": []}
+
+    def _write(self, ids: list[str], texts: list[str], embeddings: list[list[float]], metadatas: list[dict[str, Any]]) -> None:
+        def write(part: slice) -> None:
+            self.collection.upsert(ids=ids[part], documents=texts[part], embeddings=embeddings[part], metadatas=metadatas[part])
+
+        _in_parts(len(ids), write)
+
+    def _delete(self, ids: list[str]) -> None:
+        _in_parts(len(ids), lambda part: self.collection.delete(ids=ids[part]))
+
+    def replace_document(
+        self, file_path: str | Path, texts: list[str], embeddings: list[list[float]], metadatas: list[dict[str, Any]]
     ) -> bool:
         """
-        Add documents to the vector store.
+        Write a file's passages in place of the ones it had. If that fails, the old ones are put back.
 
         Args:
-            documents: List of document texts
-            embeddings: List of embedding vectors
-            metadatas: List of metadata dictionaries
-            ids: Optional list of document IDs
+            file_path: Path to the source file
+            texts: The passages
+            embeddings: One vector per passage
+            metadatas: From create_passage_metadata
 
         Returns:
-            True if successful, False otherwise
+            Whether the file had passages before
+
+        Raises:
+            Exception: If the passages could not be written
         """
-        if not documents or not embeddings or not metadatas:
-            log_warning("Empty documents, embeddings, or metadatas provided", config=self.config)
-            return False
+        if not texts or not all(embeddings) or not len(texts) == len(embeddings) == len(metadatas):
+            raise ValueError(f"Not every passage of {file_path} has an embedding")
 
-        if len(documents) != len(embeddings) or len(documents) != len(metadatas):
-            log_error("Mismatch in lengths of documents, embeddings, and metadatas", config=self.config)
-            return False
-
-        if self.collection is None:
-            self._get_or_create_collection()
-
+        document = document_id(file_path)
+        ids = [f"{document}_{index}" for index in range(len(texts))]
+        old = self._passages_of(document, include=["documents", "embeddings", "metadatas"])
         try:
-            if ids is None:
-                ids = [str(uuid.uuid4()) for _ in documents]
+            self._write(ids, texts, embeddings, metadatas)
+            self._delete(sorted(set(old["ids"]) - set(ids)))
+        except BaseException:
+            log_warning(f"Writing {file_path} failed, its old passages are put back", config=self.config)
+            self._delete(sorted(set(ids) - set(old["ids"])))
+            if old["ids"]:
+                self._write(old["ids"], old["documents"], old["embeddings"], old["metadatas"])
+            raise
 
-            self.collection.add(
-                documents=documents,
-                embeddings=embeddings,
-                metadatas=metadatas,
-                ids=ids,
-            )
+        log_success(f"{file_path}: {len(ids)} passages in place of {len(old['ids'])}", config=self.config)
+        return bool(old["ids"])
 
-            log_success(f"Added {len(documents)} documents to vector store", config=self.config)
+    def holds(self, file_path: str | Path, file_hash: str) -> bool:
+        """Whether the index has this file, under this very path, with this content and no other."""
+        stored = self._passages_of(document_id(file_path), include=["metadatas"])
+        versions = {(metadata["source_file"], metadata.get("file_hash")) for metadata in stored.get("metadatas", [])}
+        return versions == {(str(Path(file_path).resolve()), file_hash)}
 
-            # Persist if configured
-            if self.vectorstore_config.persist_immediately:
-                self.persist()
+    def paths_with_content(self, file_hash: str) -> set[str]:
+        """The paths of all documents with this content."""
+        stored = self.collection.get(where={"file_hash": file_hash}, include=["metadatas"])
+        return {metadata["source_file"] for metadata in stored["metadatas"]}
 
-            return True
+    def documents(self) -> dict[str, StoredDocument]:
+        """Every document in the index, by its id."""
+        stored = self.collection.get(include=["metadatas"])
+        documents: dict[str, StoredDocument] = {}
+        for passage_id, metadata in zip(stored["ids"], stored["metadatas"]):
+            if not metadata or not metadata.get("source_file"):
+                continue
+            path = metadata["source_file"]
+            document = documents.setdefault(_id_of_stored_path(path), StoredDocument(_id_of_stored_path(path), path))
+            document.passage_ids.append(passage_id)
+            document.ingested_at = max(document.ingested_at, metadata.get("ingested_at", ""))
+        return documents
 
-        except Exception as e:
-            log_error(f"Failed to add documents: {e}", config=self.config)
-            return False
+    def delete_document(self, document: str) -> int:
+        """Remove a document by its id. Returns the number of its passages, 0 if there is none."""
+        ids = self._passages_of(document, include=[])["ids"]
+        self._delete(ids)
+        log_info(f"Removed {len(ids)} passages of document {document}", config=self.config)
+        return len(ids)
+
+    def keep_only(self, is_kept: Callable[[str], bool]) -> None:
+        """Remove every passage of the files for whose path this is false."""
+        stored = self.collection.get(include=["metadatas"])
+        self._delete(
+            [
+                passage_id
+                for passage_id, metadata in zip(stored["ids"], stored["metadatas"])
+                if not is_kept((metadata or {}).get("source_file", ""))
+            ]
+        )
 
     def query(
         self,
@@ -427,22 +496,15 @@ class ChromaVectorStore:
         if include is None:
             include = ["documents", "metadatas", "distances"]
 
-        try:
-            n_results = min(n_results, self.config.rag.retrieval.max_k)
+        results = self.collection.query(
+            query_embeddings=query_embeddings,
+            n_results=n_results,
+            where=where,
+            include=include,
+        )
 
-            results = self.collection.query(
-                query_embeddings=query_embeddings,
-                n_results=n_results,
-                where=where,
-                include=include,
-            )
-
-            log_debug(f"Query returned {len(results.get('ids', [[]])[0])} results", self.config)
-            return results
-
-        except Exception as e:
-            log_error(f"Failed to query vector store: {e}", config=self.config)
-            return {"ids": [[]], "distances": [[]], "metadatas": [[]], "documents": [[]]}
+        log_debug(f"Query returned {len(results.get('ids', [[]])[0])} results", self.config)
+        return results
 
     def get_document_by_id(self, doc_id: str) -> dict[str, Any] | None:
         """
@@ -475,33 +537,6 @@ class ChromaVectorStore:
             log_error(f"Failed to get document {doc_id}: {e}", config=self.config)
             return None
 
-    def delete_documents(self, ids: list[str]) -> bool:
-        """
-        Delete documents from the vector store.
-
-        Args:
-            ids: List of document IDs to delete
-
-        Returns:
-            True if successful, False otherwise
-        """
-        if self.collection is None:
-            log_warning("No collection available for deletion", config=self.config)
-            return False
-
-        try:
-            self.collection.delete(ids=ids)
-            log_info(f"Deleted {len(ids)} documents from vector store", config=self.config)
-
-            if self.vectorstore_config.persist_immediately:
-                self.persist()
-
-            return True
-
-        except Exception as e:
-            log_error(f"Failed to delete documents: {e}", config=self.config)
-            return False
-
     def get_collection_stats(self) -> dict[str, Any]:
         """
         Get statistics about the collection.
@@ -512,142 +547,42 @@ class ChromaVectorStore:
         if self.collection is None:
             self._get_or_create_collection()
 
-        try:
-            count = self.collection.count()
+        count = self.collection.count()
 
-            # Get file type distribution
-            all_data = self.collection.get(include=["metadatas"])
-            file_type_counts = {}
-            unique_files = set()
-            knowledge_base_coverage = {kb: 0 for kb in self.knowledge_base_paths}
+        # Get file type distribution
+        all_data = self.collection.get(include=["metadatas"])
+        file_type_counts = {}
+        unique_files = set()
+        knowledge_base_coverage = {kb: 0 for kb in self.knowledge_base_paths}
 
-            if all_data.get("metadatas"):
-                for metadata in all_data["metadatas"]:
-                    if metadata:
-                        # Count by file type
-                        file_type = metadata.get("file_type", "unknown")
-                        file_type_counts[file_type] = file_type_counts.get(file_type, 0) + 1
+        if all_data.get("metadatas"):
+            for metadata in all_data["metadatas"]:
+                if metadata:
+                    # Count by file type
+                    file_type = metadata.get("file_type", "unknown")
+                    file_type_counts[file_type] = file_type_counts.get(file_type, 0) + 1
 
-                        # Track unique files
-                        source = metadata.get("source_file")
-                        if source:
-                            unique_files.add(source)
+                    # Track unique files
+                    source = metadata.get("source_file")
+                    if source:
+                        unique_files.add(source)
 
-                            # Count files per KB path
-                            for kb_path in self.knowledge_base_paths:
-                                if source.startswith(kb_path):
-                                    knowledge_base_coverage[kb_path] += 1
-                                    break
+                        # Count files per KB path
+                        for kb_path in self.knowledge_base_paths:
+                            if source.startswith(kb_path):
+                                knowledge_base_coverage[kb_path] += 1
+                                break
 
-            return {
-                "document_count": count,
-                "unique_files": len(unique_files),
-                "collection_name": self._collection_name,
-                "persist_directory": self.vectorstore_config.persist_directory,
-                "distance_metric": self.vectorstore_config.distance_metric,
-                "file_type_distribution": file_type_counts,
-                "knowledge_base_paths": self.knowledge_base_paths,
-                "knowledge_base_coverage": knowledge_base_coverage,
-            }
-
-        except Exception as e:
-            log_error(f"Failed to get collection stats: {e}", config=self.config)
-            return {"document_count": 0, "error": str(e)}
-        
-    def get_existing_file_identifiers(self) -> dict[str, set]:
-        """
-        Get file hashes and paths of all files already in the vector store.
-        
-        Returns:
-            Dictionary with 'hashes' and 'paths' sets for quick lookup
-        """
-        if self.collection is None:
-            self._get_or_create_collection()
-            
-        try:
-            # Get all unique file hashes and paths from metadata
-            all_data = self.collection.get(include=["metadatas"])
-            
-            hashes = set()
-            paths = set()
-            
-            if all_data and all_data.get("metadatas"):
-                for metadata in all_data["metadatas"]:
-                    if not metadata:
-                        continue
-                    
-                    # Collect file hashes
-                    file_hash = metadata.get("file_hash")
-                    if file_hash:
-                        hashes.add(file_hash)
-                    
-                    # Collect resolved paths
-                    source_file = metadata.get("source_file")
-                    if source_file:
-                        paths.add(source_file)
-            
-            log_debug(f"Found {len(hashes)} unique file hashes, {len(paths)} unique paths", self.config)
-            return {"hashes": hashes, "paths": paths}
-            
-        except Exception as e:
-            log_error(f"Failed to get existing file identifiers: {e}", config=self.config)
-            return {"hashes": set(), "paths": set()}
-
-    def list_all_sources(self) -> list[dict[str, Any]]:
-        """
-        List all unique sources in the vector store with statistics.
-
-        Returns:
-            List of dictionaries containing source information:
-            - source_file: Original file path
-            - file_name: Just the filename
-            - file_type: Type of file (PDF, Text, etc.)
-            - chunk_count: Number of chunks from this source
-            - first_chunk_id: ID of the first chunk (for reference)
-        """
-        if self.collection is None:
-            self._get_or_create_collection()
-
-        try:
-            # Get all documents with metadata
-            all_data = self.collection.get(include=["metadatas"])
-
-            if not all_data["metadatas"] or not all_data.get("ids"):
-                log_info("No documents found in collection", config=self.config)
-                return []
-
-            # Group by source file
-            sources = {}
-            for i, metadata in enumerate(all_data["metadatas"]):
-                if not metadata:
-                    continue
-
-                source_file = metadata.get("source_file", "unknown")
-                file_name = metadata.get("file_name", "unknown")
-                file_type = metadata.get("file_type", "unknown")
-                doc_id = all_data["ids"][i] if i < len(all_data["ids"]) else f"doc_{i}"
-
-                if source_file not in sources:
-                    sources[source_file] = {
-                        "source_file": source_file,
-                        "file_name": file_name,
-                        "file_type": file_type,
-                        "chunk_count": 0,
-                        "first_chunk_id": doc_id,
-                    }
-
-                sources[source_file]["chunk_count"] += 1
-
-            # Convert to sorted list
-            source_list = list(sources.values())
-            source_list.sort(key=lambda x: x["file_name"].lower())
-
-            log_info(f"Found {len(source_list)} unique sources", config=self.config)
-            return source_list
-
-        except Exception as e:
-            log_error(f"Failed to list sources: {e}", config=self.config)
-            return []
+        return {
+            "document_count": count,
+            "unique_files": len(unique_files),
+            "collection_name": self._collection_name,
+            "persist_directory": self.vectorstore_config.persist_directory,
+            "distance_metric": self.distance_metric,
+            "file_type_distribution": file_type_counts,
+            "knowledge_base_paths": self.knowledge_base_paths,
+            "knowledge_base_coverage": knowledge_base_coverage,
+        }
 
     def get_chunks_by_source(self, source_file: str) -> list[dict[str, Any]]:
         """
@@ -663,8 +598,7 @@ class ChromaVectorStore:
             self._get_or_create_collection()
 
         try:
-            # Query for documents from specific source
-            results = self.collection.get(where={"source_file": source_file}, include=["documents", "metadatas"])
+            results = self._passages_of(document_id(source_file), include=["documents", "metadatas"])
 
             chunks = []
             if results.get("ids"):
@@ -720,7 +654,7 @@ class ChromaVectorStore:
         try:
             all_data = self.collection.get()
             if all_data["ids"]:
-                self.collection.delete(ids=all_data["ids"])
+                self._delete(all_data["ids"])
                 log_info(f"Cleared {len(all_data['ids'])} documents from collection", config=self.config)
             else:
                 log_info("Collection already empty", config=self.config)
@@ -742,7 +676,7 @@ class ChromaVectorStore:
 
 def create_vector_store(
     config: Optional["OrionConfig"] = None,
-    knowledge_base_paths: Optional[list[str]] = None,
+    knowledge_base_paths: list[str] | None = None,
 ) -> ChromaVectorStore:
     """
     Factory function to create a ChromaVectorStore instance.

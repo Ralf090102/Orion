@@ -12,12 +12,15 @@
 
 	import { BACKEND_URL } from '$lib/utils/backendUrl';
 	import { isTauri, selectFolder, showNotification } from '$lib/tauri';
+	import IngestReport, { type IngestStats } from './IngestReport.svelte';
+	import YourDocuments from './YourDocuments.svelte';
 
 	// Ingestion form state
 	let ingestPaths = $state<string[]>([""]);
 	let clearExisting = $state(false);
 	let recursive = $state(true);
 	let useAsync = $state(false);
+	let reports = $state<Array<{ path: string; message: string; stats: IngestStats | null }>>([]);
 
 	// Task management state
 	let tasks = $state<Array<{
@@ -27,7 +30,8 @@
 		progress: number;
 		started_at: string | null;
 		completed_at: string | null;
-		stats: any;
+		message: string | null;
+		stats: IngestStats | null;
 		error: string | null;
 	}>>([]);
 
@@ -42,29 +46,25 @@
 	let error = $state<string | null>(null);
 	let success = $state<string | null>(null);
 	let activeSection = $state('ingest');
+	let documentChanges = $state(0);
 	let pollingInterval: ReturnType<typeof setInterval> | null = null;
 
 	const sections = [
 		{ id: 'ingest', label: 'Ingest Documents' },
 		{ id: 'tasks', label: 'Task Management' },
 		{ id: 'watchdog', label: 'Auto-Ingestion' },
+		{ id: 'documents', label: 'Your Documents' },
 		{ id: 'clear', label: 'Clear Knowledge Base' }
 	];
 
 	// Computed: count of running tasks
 	let runningTaskCount = $derived(tasks.filter(t => t.status === 'running' || t.status === 'pending').length);
 
-	onMount(async () => {
-		await loadTasks();
-		await checkWatchdogStatus();
-		
-		// Start polling for running tasks every 2 seconds
+	onMount(() => {
+		void loadTasks();
+		void checkWatchdogStatus();
 		startPolling();
-		
-		// Cleanup on unmount
-		return () => {
-			stopPolling();
-		};
+		return stopPolling;
 	});
 
 	function startPolling() {
@@ -138,66 +138,21 @@
 			if (!response.ok) throw new Error('Failed to load tasks');
 			
 			const data = await response.json();
-			const newTasks = data.tasks || [];
-			
-			// Check if any tasks just completed - if so, do delayed refreshes
-			// to ensure we get the final stats (don't update immediately to save CPU)
-			const previouslyRunning = tasks.filter(t => t.status === 'running').map(t => t.task_id);
-			const nowCompleted = newTasks.filter(t => 
-				previouslyRunning.includes(t.task_id) && 
+			const newTasks: typeof tasks = data.tasks || [];
+
+			const wereRunning = tasks.filter(t => t.status === 'running' || t.status === 'pending').map(t => t.task_id);
+			tasks = newTasks;
+
+			const finished = tasks.filter(t =>
+				wereRunning.includes(t.task_id) &&
 				(t.status === 'completed' || t.status === 'failed')
 			);
-			
-			// Send notifications for completed tasks
-			if (nowCompleted.length > 0) {
-				for (const task of nowCompleted) {
-					if (task.status === 'completed') {
-						const docsCount = task.stats?.total_documents || 0;
-						await showNotification(
-							'Ingestion Complete',
-							`Successfully ingested ${docsCount} documents from ${task.path}`
-						);
-					} else if (task.status === 'failed') {
-						await showNotification(
-							'Ingestion Failed',
-							`Failed to ingest documents from ${task.path}: ${task.error || 'Unknown error'}`
-						);
-					}
-				}
-			}
-			
-			// If no tasks just completed, update immediately
-			if (nowCompleted.length === 0) {
-				tasks = newTasks;
-			}
-			
-			// If any tasks just completed, refresh multiple times to ensure we get final stats
-			if (nowCompleted.length > 0) {
-				// First refresh after 500ms
-				setTimeout(async () => {
-					try {
-						const finalResponse = await fetch(`${BACKEND_URL}/api/ingest/tasks`);
-						if (finalResponse.ok) {
-							const finalData = await finalResponse.json();
-							tasks = finalData.tasks || [];
-						}
-					} catch (err) {
-						console.error('Failed to refresh final task stats (1st attempt):', err);
-					}
-				}, 500);
-				
-				// Second refresh after 1 second to catch any stragglers
-				setTimeout(async () => {
-					try {
-						const finalResponse = await fetch(`${BACKEND_URL}/api/ingest/tasks`);
-						if (finalResponse.ok) {
-							const finalData = await finalResponse.json();
-							tasks = finalData.tasks || [];
-						}
-					} catch (err) {
-						console.error('Failed to refresh final task stats (2nd attempt):', err);
-					}
-				}, 1000);
+			if (finished.length > 0) documentChanges++;
+			for (const task of finished) {
+				await showNotification(
+					task.status === 'completed' ? 'Ingestion Complete' : 'Ingestion Failed',
+					`${task.path}: ${task.message ?? task.error}`
+				);
 			}
 		} catch (err) {
 			console.error('Failed to load tasks:', err);
@@ -228,60 +183,50 @@
 		}
 	}
 
+	/** Ingests one of the paths, or starts the task that does. Throws if the server refuses. */
+	async function ingest(path: string, paths: string[]) {
+		const response = await fetch(`${BACKEND_URL}${useAsync ? '/api/ingest/async' : '/api/ingest'}`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({
+				path,
+				clear_existing: clearExisting,
+				together_with: paths.filter(other => other !== path),
+				recursive
+			})
+		});
+		const data = await response.json().catch(() => ({}));
+		if (!response.ok) throw new Error(data.detail || `Failed to ingest: ${path}`);
+		return data;
+	}
+
 	async function handleIngest() {
-		loading = true;
 		error = null;
 		success = null;
+		reports = [];
 
-		try {
-			// Filter out empty paths
-			const validPaths = ingestPaths.filter(p => p.trim());
-			
-			if (validPaths.length === 0) {
-				error = 'Please enter at least one valid path';
-				return;
+		const paths = ingestPaths.map(p => p.trim()).filter(p => p);
+		if (paths.length === 0) {
+			error = 'Please enter at least one valid path';
+			return;
+		}
+
+		loading = true;
+		for (const path of paths) {
+			try {
+				const { message, stats } = await ingest(path, paths);
+				if (!useAsync) reports.push({ path, message, stats });
+			} catch (err) {
+				console.error('Ingestion failed:', err);
+				reports.push({ path, message: err instanceof Error ? err.message : 'Ingestion failed', stats: null });
 			}
+		}
+		loading = false;
+		documentChanges++;
 
-			// Ingest each path
-			const results = [];
-			for (const path of validPaths) {
-				const endpoint = useAsync ? '/api/ingest/async' : '/api/ingest';
-				const response = await fetch(`${BACKEND_URL}${endpoint}`, {
-					method: 'POST',
-					headers: { 'Content-Type': 'application/json' },
-					body: JSON.stringify({
-						path: path.trim(),
-						clear_existing: clearExisting && validPaths.indexOf(path) === 0, // Only clear on first path
-						recursive: recursive
-					})
-				});
-
-				if (!response.ok) {
-					const errData = await response.json().catch(() => ({}));
-					throw new Error(errData.detail || `Failed to ingest: ${path}`);
-				}
-
-				const data = await response.json();
-				results.push({ path, data });
-			}
-
-			// Handle success
-			if (useAsync) {
-				success = `Started ${results.length} async ingestion task(s). Check the Task Management section for progress.`;
-				// Switch to tasks section
-				activeSection = 'tasks';
-				// Reload tasks
-				await loadTasks();
-			} else {
-				const totalFiles = results.reduce((sum, r) => sum + (r.data.stats?.successful_files || 0), 0);
-				success = `Successfully ingested ${totalFiles} file(s) from ${results.length} path(s)`;
-			}
-
-		} catch (err) {
-			console.error('Ingestion failed:', err);
-			error = err instanceof Error ? err.message : 'Ingestion failed';
-		} finally {
-			loading = false;
+		if (useAsync) {
+			await loadTasks();
+			if (reports.length === 0) activeSection = 'tasks';
 		}
 	}
 
@@ -307,6 +252,7 @@
 			}
 
 			success = 'Knowledge base cleared successfully';
+			documentChanges++;
 			
 		} catch (err) {
 			console.error('Failed to clear knowledge base:', err);
@@ -480,7 +426,7 @@
 
 	<!-- Navigation Tabs -->
 	<div class="sticky top-0 z-10 -mx-5 sm:-mx-8 px-5 sm:px-8 bg-gray-50 dark:bg-gray-900 border-b border-gray-200 dark:border-gray-700 py-3">
-		<div class="flex gap-2 overflow-x-auto scrollbar-custom pb-1">
+		<div class="flex gap-2 overflow-x-auto scrollbar-custom pb-1 sm:flex-wrap">
 			{#each sections as section}
 				<button
 					type="button"
@@ -588,7 +534,7 @@
 						<div class="flex items-start gap-2">
 							<CarbonWarning class="size-4 text-amber-600 dark:text-amber-400 flex-shrink-0 mt-0.5" />
 							<p class="text-xs text-amber-800 dark:text-amber-300">
-								Warning: This will permanently delete all existing documents and embeddings before ingestion.
+								Once the new documents are in, all others are removed from Orion. If no file can be read, nothing is removed.
 							</p>
 						</div>
 					</div>
@@ -605,6 +551,10 @@
 						{loading ? 'Processing...' : 'Start Ingestion'}
 					</button>
 				</div>
+
+				{#each reports as report (report)}
+					<IngestReport {...report} />
+				{/each}
 			</div>
 		</section>
 		{/if}
@@ -633,12 +583,12 @@
 				</div>
 			{:else}
 				<div class="space-y-3">
-					{#each tasks as task}
+					{#each tasks as task (task.task_id)}
 						<div class="rounded-lg border border-gray-200 bg-gray-50 p-4 dark:border-gray-700 dark:bg-gray-800/50">
 							<div class="flex items-start justify-between">
-								<div class="flex-1">
+								<div class="min-w-0 flex-1">
 									<div class="flex items-center gap-2">
-										<span class="text-sm font-medium text-gray-900 dark:text-gray-100">
+										<span class="min-w-0 break-words text-sm font-medium text-gray-900 dark:text-gray-100">
 											{task.path}
 										</span>
 										<span class="rounded-full px-2 py-0.5 text-xs font-medium {
@@ -666,31 +616,15 @@
 										</div>
 									{/if}
 
-									{#if task.stats}
-										<div class="mt-2 grid grid-cols-3 gap-3 text-xs">
-											<div>
-												<span class="text-gray-500 dark:text-gray-400">Files:</span>
-												<span class="ml-1 font-medium text-gray-900 dark:text-gray-100">
-													{task.stats.successful_files}/{task.stats.total_files}
-												</span>
-											</div>
-											<div>
-												<span class="text-gray-500 dark:text-gray-400">Chunks:</span>
-												<span class="ml-1 font-medium text-gray-900 dark:text-gray-100">
-													{task.stats.total_chunks}
-												</span>
-											</div>
-											<div>
-												<span class="text-gray-500 dark:text-gray-400">Time:</span>
-												<span class="ml-1 font-medium text-gray-900 dark:text-gray-100">
-													{task.stats.processing_time?.toFixed(2)}s
-												</span>
-											</div>
+									{#if task.status === 'completed' || task.status === 'failed'}
+										<div class="mt-2">
+											<IngestReport
+												path={task.path}
+												message={task.message ?? task.error ?? 'Ingestion failed'}
+												stats={task.stats}
+												showPath={false}
+											/>
 										</div>
-									{/if}
-
-									{#if task.error}
-										<p class="mt-2 text-xs text-red-600 dark:text-red-400">{task.error}</p>
 									{/if}
 								</div>
 
@@ -706,9 +640,6 @@
 					{/each}
 				</div>
 			{/if}
-            <p class="mt-1 text-xs text-gray-400 dark:text-gray-500">
-                <strong>Note:</strong> Very small files (less than ~50 characters) may be skipped during ingestion if they don't meet minimum chunk size requirements.
-            </p>
 		</section>
 		{/if}
 
@@ -794,6 +725,11 @@
 				</div>
 			</div>
 		</section>
+		{/if}
+
+		<!-- Your Documents Section -->
+		{#if activeSection === 'documents'}
+			<YourDocuments changes={documentChanges} />
 		{/if}
 
 		<!-- Clear Knowledge Base Section -->

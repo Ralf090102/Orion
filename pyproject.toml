@@ -64,8 +64,8 @@ include = ["*"]
 
 [project.optional-dependencies]
 dev = [
-    "black",
-    "ruff", 
+    "black==26.1.0",
+    "ruff==0.14.14",
     "pytest",
     "pytest-asyncio",
     "httpx",
@@ -97,7 +97,14 @@ exclude = [
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "N", "UP"]
-ignore = ["E203"]
+ignore = [
+    "E203",  # Black puts a space before the colon of a slice
+    "E501",  # Black wraps the code; what is left are long messages
+    "N806",  # constants inside a function are written in capitals here
+]
+
+[tool.ruff.lint.per-file-ignores]
+"backend/app.py" = ["E402"]  # logging is set up before the imports, so that they can log
 
 [tool.pytest.ini_options]
 testpaths = ["test"]
@@ -110,6 +117,10 @@ addopts = [
     "-v",
     "--disable-warnings"
 ]
+
+# A socket test that waits for a message that never comes ends the run, and shows where it waited
+faulthandler_timeout = 60
+faulthandler_exit_on_timeout = true
 
 norecursedirs = [".git", ".venv", "__pycache__", "build", "dist", "*.egg", "frontend"]
 

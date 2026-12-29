@@ -54,6 +54,53 @@ class TestChangedSettings:
 
         assert _found(make_retriever(passages, config), k=3) == ["same words"]
 
+    @pytest.mark.parametrize("reranking, found", [(True, ["right"]), (False, ["wrong", "right"])])
+    def test_the_reranker_is_used_when_the_config_says_so(self, make_retriever, reranking, found):
+        config = OrionConfig()
+        config.rag.retrieval.enable_reranking = reranking
+        passages = {"wrong": (0.9, -9.0), "right": (0.8, 6.0)}
+
+        assert _found(make_retriever(passages, config), k=3) == found
+
+    @pytest.mark.parametrize("hybrid, found", [(True, ["the question", "near"]), (False, ["near"])])
+    def test_the_keyword_search_is_used_when_the_config_says_so(self, make_retriever, hybrid, found):
+        """Its cosine similarity is below the minimum of 0.2, so only its word can find "the question"."""
+        config = OrionConfig()
+        config.rag.retrieval.enable_hybrid_search = hybrid
+        passages = {"the question": (0.1, 6.0), "near": (0.9, 5.0), "far": (0.1, -9.0)}
+
+        assert _found(make_retriever(passages, config), k=3) == found
+
+    @pytest.mark.parametrize(
+        "passages, found",
+        [
+            ({"other": (0.1, 9.0), "words": (0.1, 9.0), "only": (0.1, 9.0)}, []),
+            ({"the question": (0.1, 9.0)}, ["the question"]),
+            ({"the question": (0.1, 9.0), "a question": (0.1, 9.0), "far": (0.1, 9.0)}, ["the question", "a question"]),
+        ],
+    )
+    def test_the_keyword_search_finds_what_has_a_word_of_the_question(self, make_retriever, passages, found):
+        """However many passages have it. Without the reranker, nothing else sorts out the others."""
+        assert sorted(_found(make_retriever(passages), k=3, enable_reranking=False)) == sorted(found)
+
+    def test_mmr_leaves_it_known_that_the_reranker_worked(self, make_retriever):
+        config = OrionConfig()
+        config.rag.retrieval.enable_mmr = True
+        passages = {"first": (0.9, 6.0), "second": (0.8, 2.0)}
+
+        results, _timing = make_retriever(passages, config).query("question")
+
+        assert [result.reranked for result in results] == [True, True]
+
+    def test_an_argument_wins_over_the_config(self, make_retriever):
+        config = OrionConfig()
+        config.rag.retrieval.enable_reranking = config.rag.retrieval.enable_hybrid_search = False
+        passages = {"the question": (0.1, 6.0), "wrong": (0.9, -9.0), "far": (0.1, -9.0)}
+
+        found = _found(make_retriever(passages, config), k=3, search_type="hybrid", enable_reranking=True)
+
+        assert found == ["the question"]
+
     def test_without_reranking_the_first_k_search_hits_come_back(self, make_retriever):
         passages = {f"p{rank}": (0.95 - rank / 100, 5.0) for rank in range(1, 31)}
 

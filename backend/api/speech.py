@@ -12,12 +12,12 @@ import base64
 import io
 import logging
 import tempfile
-from dataclasses import is_dataclass, asdict
+from dataclasses import asdict, is_dataclass
 from pathlib import Path
-from typing import Optional, TYPE_CHECKING
+from typing import TYPE_CHECKING
 
 import soundfile as sf
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import Response, StreamingResponse
 
 from backend.dependencies import (
@@ -48,11 +48,7 @@ from backend.models.speech import (
     TTSConfigUpdate,
     TTSPreviewRequest,
     TTSRequest,
-    TTSResponse,
-    TTSTaskResponse,
-    TTSTaskStatus,
     TTSVoiceUpdate,
-    VoiceCloneRequest,
     VoiceCloneResponse,
     VoiceGenerateRequest,
     VoiceGenerateResponse,
@@ -78,69 +74,68 @@ router = APIRouter(prefix="/api/speech", tags=["Speech"])
 )
 async def transcribe_audio(
     audio: UploadFile = File(..., description="Audio file (WebM, WAV, MP3, M4A, etc.)"),
-    language: Optional[str] = Form(None, description="Language code (e.g., 'en'). None = auto-detect"),
+    language: str | None = Form(None, description="Language code (e.g., 'en'). None = auto-detect"),
     config: OrionConfig = Depends(get_config_dependency),
 ) -> TranscriptionResponse:
     """
     Transcribe audio file to text using Whisper.
-    
+
     Accepts audio files in various formats:
     - WebM (from browser recording)
     - WAV, MP3, M4A, FLAC, OGG
-    
+
     Args:
         audio: Audio file to transcribe
         language: Optional language code ('en', 'es', etc.). Auto-detects if not provided
         config: Configuration dependency (injected)
-    
+
     Returns:
         TranscriptionResponse with transcribed text, detected language, and duration
-    
+
     Raises:
         HTTPException 400: Invalid file or empty audio
         HTTPException 413: File too large
         HTTPException 500: Transcription failed
-        
+
     Example:
         ```javascript
         const formData = new FormData();
         formData.append('audio', audioBlob, 'recording.webm');
         formData.append('language', 'en');
-        
+
         const response = await fetch('/api/speech/transcribe', {
             method: 'POST',
             body: formData
         });
-        
+
         const result = await response.json();
         console.log(result.text);
         ```
     """
     # Validate file size (25MB max)
     MAX_FILE_SIZE = 25 * 1024 * 1024  # 25MB
-    
+
     # Read file content
     try:
         audio_bytes = await audio.read()
         file_size = len(audio_bytes)
-        
+
         if file_size == 0:
             raise HTTPException(status_code=400, detail="Audio file is empty")
-        
+
         if file_size > MAX_FILE_SIZE:
             raise HTTPException(
-                status_code=413,
-                detail=f"File too large ({file_size / 1024 / 1024:.1f}MB). Maximum size is 25MB"
+                status_code=413, detail=f"File too large ({file_size / 1024 / 1024:.1f}MB). Maximum size is 25MB"
             )
-        
+
         logger.info(f"Received audio file: {audio.filename} ({file_size / 1024:.1f}KB)")
-        
+
     except HTTPException:
         raise
     except Exception as e:
         logger.error(f"Failed to read audio file: {e}")
         raise HTTPException(status_code=400, detail="Could not read audio file")
-    
+
     # Save to temporary file for processing
     temp_file = None
     try:
@@ -148,14 +143,14 @@ async def transcribe_audio(
         original_ext = Path(audio.filename or "audio.webm").suffix.lower()
         if not original_ext:
             original_ext = ".webm"  # Default for browser recordings
-        
+
         # Create temporary file
         with tempfile.NamedTemporaryFile(suffix=original_ext, delete=False) as temp_file:
             temp_file.write(audio_bytes)
             temp_path = temp_file.name
-        
+
         logger.info(f"Saved to temporary file: {temp_path}")
-        
+
         # Get Whisper manager and transcribe. WhisperManager.transcribe() is
         # a plain synchronous method -- lazy model load on first call plus
         # the actual CPU/GPU-bound faster-whisper inference, easily several
@@ -174,16 +169,13 @@ async def transcribe_audio(
             audio_path=temp_path,
             language=language,
         )
-        
+
         # Check if transcription is empty
         if not result["text"] or len(result["text"].strip()) == 0:
-            raise HTTPException(
-                status_code=400,
-                detail="No speech detected in audio. Please speak clearly and try again."
-            )
-        
+            raise HTTPException(status_code=400, detail="No speech detected in audio. Please speak clearly and try again.")
+
         logger.info(f"Transcription successful: '{result['text'][:50]}...'")
-        
+
         return TranscriptionResponse(
             text=result["text"],
             language=result["language"],
@@ -194,15 +186,12 @@ async def transcribe_audio(
                 "compute_type": config.whisper.compute_type,
             },
         )
-        
+
     except HTTPException:
         raise
     except Exception as e:
         logger.error(f"Transcription failed: {e}")
-        raise HTTPException(
-            status_code=500,
-            detail=f"Transcription failed: {str(e)}"
-        )
+        raise HTTPException(status_code=500, detail=f"Transcription failed: {str(e)}")
     finally:
         # Cleanup temporary file
         if temp_file:
@@ -225,15 +214,15 @@ async def get_whisper_config(
 ) -> WhisperConfigResponse:
     """
     Get current Whisper configuration.
-    
+
     Args:
         config: Configuration dependency (injected)
-    
+
     Returns:
         WhisperConfigResponse with current settings
     """
-    whisper_manager = get_whisper_manager()
-    
+    get_whisper_manager()
+
     return WhisperConfigResponse(
         status="success",
         message="Current Whisper configuration",
@@ -260,17 +249,17 @@ async def update_whisper_config(
 ) -> WhisperConfigResponse:
     """
     Update Whisper configuration.
-    
+
     Changes take effect on next transcription. If model_size or device changes,
     the model will be reloaded automatically on next use.
-    
+
     Args:
         update: Configuration updates
         config: Configuration dependency (injected)
-    
+
     Returns:
         WhisperConfigResponse with updated settings and reload status
-        
+
     Example:
         ```javascript
         const response = await fetch('/api/speech/config/whisper', {
@@ -283,7 +272,7 @@ async def update_whisper_config(
                 language: 'en'
             })
         });
-        
+
         const result = await response.json();
         if (result.requires_reload) {
             console.log('Model will be reloaded on next use');
@@ -293,33 +282,33 @@ async def update_whisper_config(
     try:
         whisper_manager = get_whisper_manager()
         requires_reload = False
-        
+
         # Track if settings that require model reload changed
         if update.model_size and update.model_size != config.whisper.model_size:
             config.whisper.model_size = update.model_size
             requires_reload = True
             logger.info(f"Whisper model_size updated to: {update.model_size}")
-        
+
         if update.device and update.device != config.whisper.device:
             config.whisper.device = update.device
             requires_reload = True
             logger.info(f"Whisper device updated to: {update.device}")
-        
+
         if update.compute_type and update.compute_type != config.whisper.compute_type:
             config.whisper.compute_type = update.compute_type
             requires_reload = True
             logger.info(f"Whisper compute_type updated to: {update.compute_type}")
-        
+
         # Language doesn't require reload
         if update.language is not None:  # Allow explicit None to clear language
             config.whisper.language = update.language if update.language else None
             logger.info(f"Whisper language updated to: {update.language or 'auto-detect'}")
-        
+
         # Unload model if reload required (will lazy load with new settings)
         if requires_reload and whisper_manager.is_loaded():
             whisper_manager.unload()
             logger.info("Whisper model unloaded (will reload with new settings on next use)")
-        
+
         return WhisperConfigResponse(
             status="success",
             message="Whisper configuration updated successfully",
@@ -332,13 +321,10 @@ async def update_whisper_config(
             },
             requires_reload=requires_reload,
         )
-        
+
     except Exception as e:
         logger.error(f"Failed to update Whisper config: {e}")
-        raise HTTPException(
-            status_code=500,
-            detail=f"Failed to update configuration: {str(e)}"
-        )
+        raise HTTPException(status_code=500, detail=f"Failed to update configuration: {str(e)}")
 
 
 # ========== HEALTH CHECK ENDPOINT ==========
@@ -353,10 +339,10 @@ async def speech_health(
 ) -> SpeechHealthResponse:
     """
     Check speech service health and availability.
-    
+
     Args:
         config: Configuration dependency (injected)
-    
+
     Returns:
         SpeechHealthResponse with service status
     """
@@ -368,17 +354,17 @@ async def speech_health(
         logger.error(f"STT health check failed: {e}")
         stt_available = False
         whisper_loaded = False
-    
+
     # TTS check
     try:
         tts_manager = get_tts_manager()
         tts_available = True
         tts_engine = config.tts.default_engine
-        
+
         # Check Qwen3 availability
         qwen3_available = False
         qwen3_loaded = False
-        if hasattr(tts_manager, 'qwen3_manager') and config.qwen3.enabled:
+        if hasattr(tts_manager, "qwen3_manager") and config.qwen3.enabled:
             qwen3_available = True
             qwen3_loaded = tts_manager.qwen3_manager.model is not None
     except Exception as e:
@@ -387,7 +373,7 @@ async def speech_health(
         tts_engine = None
         qwen3_available = False
         qwen3_loaded = False
-    
+
     # Determine overall status
     if stt_available and tts_available:
         overall_status = "ready"
@@ -395,7 +381,7 @@ async def speech_health(
         overall_status = "degraded"
     else:
         overall_status = "error"
-    
+
     return SpeechHealthResponse(
         status=overall_status,
         stt_available=stt_available,
@@ -427,20 +413,20 @@ async def switch_tts_engine(
 ) -> EngineSelectResponse:
     """
     Switch between Piper and Qwen3 TTS engines.
-    
+
     - **piper**: Fast synthesis, pre-built voices, CPU-friendly
     - **qwen3**: Voice cloning, slower, requires GPU
-    
+
     Args:
         request: Engine selection request
         config: Configuration dependency (injected)
-    
+
     Returns:
         EngineSelectResponse with switch confirmation
-    
+
     Raises:
         HTTPException 400: Invalid engine or Qwen3 not available
-    
+
     Example:
         ```javascript
         // Switch to Qwen3 for voice cloning
@@ -449,7 +435,7 @@ async def switch_tts_engine(
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ engine: 'qwen3' })
         });
-        
+
         // Switch back to Piper for speed
         await fetch('/api/speech/engine', {
             method: 'PATCH',
@@ -460,56 +446,53 @@ async def switch_tts_engine(
     """
     try:
         previous_engine = config.tts.default_engine
-        
+
         # Validate engine choice
         if request.engine == "qwen3":
             # Validate Qwen3 availability and auto-enable if possible
-            
+
             # Get TTS manager with better error handling
             try:
                 tts_manager = get_tts_manager()
             except Exception as e:
                 logger.error(f"Failed to get TTS manager: {e}", exc_info=True)
                 raise HTTPException(
-                    status_code=503,
-                    detail=f"TTS service initialization failed: {str(e)}. Check logs for details."
+                    status_code=503, detail=f"TTS service initialization failed: {str(e)}. Check logs for details."
                 )
-            
+
             # Check if TTS manager has Qwen3 support
-            if not hasattr(tts_manager, 'qwen3_manager'):
+            if not hasattr(tts_manager, "qwen3_manager"):
                 raise HTTPException(
-                    status_code=400,
-                    detail="Qwen3-TTS is not available. UnifiedTTSManager not configured with Qwen3 support."
+                    status_code=400, detail="Qwen3-TTS is not available. UnifiedTTSManager not configured with Qwen3 support."
                 )
-            
+
             # Check GPU availability (Qwen3 requires GPU)
             try:
                 import torch
+
                 if not torch.cuda.is_available():
                     raise HTTPException(
-                        status_code=400,
-                        detail="Qwen3-TTS requires GPU (CUDA). No GPU detected on this system."
+                        status_code=400, detail="Qwen3-TTS requires GPU (CUDA). No GPU detected on this system."
                     )
-                
+
                 # Check minimum VRAM
                 if torch.cuda.is_available():
                     vram_gb = torch.cuda.get_device_properties(0).total_memory / (1024**3)
                     if vram_gb < config.qwen3.min_vram_gb:
                         raise HTTPException(
                             status_code=400,
-                            detail=f"Qwen3-TTS requires {config.qwen3.min_vram_gb}GB VRAM, but only {vram_gb:.1f}GB available."
+                            detail=f"Qwen3-TTS requires {config.qwen3.min_vram_gb}GB VRAM, but only {vram_gb:.1f}GB available.",
                         )
             except ImportError:
                 raise HTTPException(
-                    status_code=400,
-                    detail="PyTorch not installed. Qwen3-TTS requires PyTorch with CUDA support."
+                    status_code=400, detail="PyTorch not installed. Qwen3-TTS requires PyTorch with CUDA support."
                 )
-            
+
             # Auto-enable Qwen3 if validation passed
             if not config.qwen3.enabled:
                 logger.info("Auto-enabling Qwen3-TTS after successful validation")
                 config.qwen3.enabled = True
-            
+
             # Preload Qwen3 model for voice cloning (may take 7-13 seconds on GPU).
             # Offloaded to a worker thread -- same reasoning as the STT fix:
             # a multi-second synchronous call here would otherwise freeze the
@@ -527,30 +510,26 @@ async def switch_tts_engine(
             except Exception as e:
                 logger.error(f"Failed to get TTS manager for Piper: {e}", exc_info=True)
                 raise HTTPException(
-                    status_code=503,
-                    detail=f"TTS service initialization failed: {str(e)}. Ensure Piper TTS is installed."
+                    status_code=503, detail=f"TTS service initialization failed: {str(e)}. Ensure Piper TTS is installed."
                 )
-        
+
         # Switch engine
         config.tts.default_engine = request.engine
-        
+
         logger.info(f"TTS engine switched: {previous_engine} → {request.engine}")
-        
+
         return EngineSelectResponse(
             status="success",
             message=f"TTS engine switched to {request.engine}",
             active_engine=request.engine,
             previous_engine=previous_engine,
         )
-        
+
     except HTTPException:
         raise
     except Exception as e:
         logger.error(f"Failed to switch TTS engine: {e}")
-        raise HTTPException(
-            status_code=500,
-            detail=f"Engine switch failed: {str(e)}"
-        )
+        raise HTTPException(status_code=500, detail=f"Engine switch failed: {str(e)}")
 
 
 # ========== ACTIVE VOICE ENDPOINTS ==========
@@ -588,7 +567,7 @@ async def set_active_voice(
 
         if request.voice_id is not None:
             # Validate against the Qwen3 cloned-voice store (not the Piper catalog)
-            if not hasattr(tts_manager, 'qwen3_manager'):
+            if not hasattr(tts_manager, "qwen3_manager"):
                 raise HTTPException(
                     status_code=503,
                     detail="Qwen3 TTS manager is not available.",
@@ -602,11 +581,7 @@ async def set_active_voice(
                 )
 
         config.tts.active_qwen3_voice = request.voice_id
-        msg = (
-            f"Active Qwen3 voice set to '{request.voice_id}'"
-            if request.voice_id
-            else "Active Qwen3 voice cleared"
-        )
+        msg = f"Active Qwen3 voice set to '{request.voice_id}'" if request.voice_id else "Active Qwen3 voice cleared"
         logger.info(msg)
 
         return ActiveVoiceResponse(
@@ -628,16 +603,16 @@ async def set_active_voice(
     "/synthesize-stream",
     summary="Synthesize speech (streaming)",
     description="Stream synthesized speech sentence-by-sentence as NDJSON. "
-                "Each line is {\"audio_b64\": \"<base64 WAV>\", \"index\": N, \"done\": false}. "
-                "Final line is {\"done\": true}.",
+    'Each line is {"audio_b64": "<base64 WAV>", "index": N, "done": false}. '
+    'Final line is {"done": true}.',
 )
 async def synthesize_speech_stream(
     request: TTSRequest,
     config: OrionConfig = Depends(get_config_dependency),
 ) -> StreamingResponse:
     """Stream TTS audio sentence-by-sentence for low-latency playback."""
-    import json as _json
     import base64 as _b64
+    import json as _json
 
     if len(request.text) > 50_000:
         raise HTTPException(status_code=400, detail="Text too long (max 50,000 characters)")
@@ -677,11 +652,16 @@ async def synthesize_speech_stream(
                 chunk_bytes = await asyncio.to_thread(_next_chunk, gen)
                 if chunk_bytes is _SENTINEL:
                     break
-                line = _json.dumps({
-                    "index": i,
-                    "audio_b64": _b64.b64encode(chunk_bytes).decode(),
-                    "done": False,
-                }) + "\n"
+                line = (
+                    _json.dumps(
+                        {
+                            "index": i,
+                            "audio_b64": _b64.b64encode(chunk_bytes).decode(),
+                            "done": False,
+                        }
+                    )
+                    + "\n"
+                )
                 yield line.encode()
                 i += 1
         except Exception as e:
@@ -708,16 +688,16 @@ async def synthesize_speech(
 ) -> Response:
     """
     Convert text to speech.
-    
+
     Returns audio stream in requested format (WAV/MP3).
-    
+
     Args:
         request: TTS request with text and options
         config: Configuration dependency (injected)
-    
+
     Returns:
         Response with audio bytes
-    
+
     Raises:
         HTTPException 400: Invalid text or parameters
         HTTPException 503: TTS service unavailable
@@ -727,13 +707,10 @@ async def synthesize_speech(
         # Validate text
         if not request.text or len(request.text.strip()) == 0:
             raise HTTPException(status_code=400, detail="Text cannot be empty")
-        
+
         if len(request.text) > 50_000:
-            raise HTTPException(
-                status_code=400,
-                detail="Text too long (max 50,000 characters)"
-            )
-        
+            raise HTTPException(status_code=400, detail="Text too long (max 50,000 characters)")
+
         # Get TTS manager
         tts_manager = get_tts_manager()
 
@@ -749,7 +726,7 @@ async def synthesize_speech(
             speed=request.speed,
             output_format=request.format,
         )
-        
+
         # Determine media type
         media_types = {
             "wav": "audio/wav",
@@ -757,7 +734,7 @@ async def synthesize_speech(
             "opus": "audio/opus",
         }
         media_type = media_types.get(request.format, "audio/wav")
-        
+
         # Return audio stream
         return Response(
             content=audio_bytes,
@@ -765,17 +742,14 @@ async def synthesize_speech(
             headers={
                 "Content-Disposition": f"attachment; filename=speech.{request.format}",
                 "Content-Length": str(len(audio_bytes)),
-            }
+            },
         )
-        
+
     except HTTPException:
         raise
     except Exception as e:
         logger.error(f"TTS synthesis failed: {e}")
-        raise HTTPException(
-            status_code=500,
-            detail=f"Synthesis failed: {str(e)}"
-        )
+        raise HTTPException(status_code=500, detail=f"Synthesis failed: {str(e)}")
 
 
 @router.get(
@@ -785,22 +759,22 @@ async def synthesize_speech(
     description="Get list of all available Piper TTS voices (Piper engine only)",
 )
 async def list_voices(
-    language: Optional[str] = None,
+    language: str | None = None,
     config: OrionConfig = Depends(get_config_dependency),
 ) -> VoiceListResponse:
     """
     List available Piper TTS voices, optionally filtered by language.
-    
+
     **Note**: This endpoint is only available when Piper engine is active.
     For Qwen3 cloned voices, use GET /cloned-voices instead.
-    
+
     Args:
         language: Optional language filter (e.g., 'en_US')
         config: Configuration dependency (injected)
-    
+
     Returns:
         VoiceListResponse with voice list
-    
+
     Raises:
         HTTPException 400: Wrong engine active (use Piper)
         HTTPException 503: TTS service unavailable
@@ -811,21 +785,21 @@ async def list_voices(
         if config.tts.default_engine != "piper":
             raise HTTPException(
                 status_code=400,
-                detail=f"Voice listing is only available for Piper TTS. Current engine: {config.tts.default_engine}. Switch engine with PATCH /api/speech/engine"
+                detail=f"Voice listing is only available for Piper TTS. Current engine: {config.tts.default_engine}. Switch engine with PATCH /api/speech/engine",
             )
-        
+
         tts_manager = get_tts_manager()
         voices = tts_manager.list_voices(language_filter=language)
-        
+
         # Convert VoiceInfo or other model objects to plain dicts for proper serialization
         voice_dicts = []
         for v in voices:
             try:
                 # Pydantic v2 models
-                if hasattr(v, 'model_dump'):
+                if hasattr(v, "model_dump"):
                     voice_dicts.append(v.model_dump())
                 # Pydantic v1 models
-                elif hasattr(v, 'dict'):
+                elif hasattr(v, "dict"):
                     voice_dicts.append(v.dict())
                 # Dataclass (TTSManager uses dataclass VoiceInfo)
                 elif is_dataclass(v):
@@ -842,21 +816,18 @@ async def list_voices(
             except Exception:
                 # Fallback: append the object as-is
                 voice_dicts.append(v)
-        
+
         return VoiceListResponse(
             status="success",
             voices=voice_dicts,
             count=len(voices),
         )
-        
+
     except HTTPException:
         raise
     except Exception as e:
         logger.error(f"Failed to list voices: {e}")
-        raise HTTPException(
-            status_code=500,
-            detail=f"Failed to list voices: {str(e)}"
-        )
+        raise HTTPException(status_code=500, detail=f"Failed to list voices: {str(e)}")
 
 
 @router.get(
@@ -870,10 +841,10 @@ async def get_tts_config(
 ) -> TTSConfigResponse:
     """
     Get current TTS configuration.
-    
+
     Args:
         config: Configuration dependency (injected)
-    
+
     Returns:
         TTSConfigResponse with current settings
     """
@@ -905,39 +876,39 @@ async def update_tts_config(
 ) -> TTSConfigResponse:
     """
     Update TTS configuration settings.
-    
+
     Note: This updates config in memory only. Voice changes use separate endpoint.
-    
+
     Args:
         updates: Configuration updates
         config: Configuration dependency (injected)
-    
+
     Returns:
         TTSConfigResponse with updated settings
-    
+
     Raises:
         HTTPException 400: Invalid configuration values
     """
     try:
         # Update configuration
         updated_fields = []
-        
+
         if updates.audio_format is not None:
             config.tts.audio_format = updates.audio_format
             updated_fields.append("audio_format")
-        
+
         if updates.default_speed is not None:
             config.tts.default_speed = updates.default_speed
             updated_fields.append("default_speed")
-        
+
         if updates.use_gpu is not None:
             config.tts.use_gpu = updates.use_gpu
             updated_fields.append("use_gpu")
             # GPU change requires TTS manager reset
             reset_tts_manager()
-        
+
         message = f"Updated: {', '.join(updated_fields)}" if updated_fields else "No changes"
-        
+
         return TTSConfigResponse(
             status="success",
             message=message,
@@ -952,13 +923,10 @@ async def update_tts_config(
                 "auto_download_voices": config.tts.auto_download_voices,
             },
         )
-        
+
     except Exception as e:
         logger.error(f"Failed to update TTS config: {e}")
-        raise HTTPException(
-            status_code=400,
-            detail=f"Configuration update failed: {str(e)}"
-        )
+        raise HTTPException(status_code=400, detail=f"Configuration update failed: {str(e)}")
 
 
 @router.patch(
@@ -973,14 +941,14 @@ async def update_tts_voice(
 ) -> TTSConfigResponse:
     """
     Change the default TTS voice.
-    
+
     Args:
         voice_update: Voice update request
         config: Configuration dependency (injected)
-    
+
     Returns:
         TTSConfigResponse with updated settings
-    
+
     Raises:
         HTTPException 400: Invalid voice ID
         HTTPException 404: Voice not found
@@ -992,27 +960,27 @@ async def update_tts_voice(
         # Normalize possible model or dict entries
         voice_ids = []
         for v in voices:
-            if hasattr(v, 'voice_id'):
-                voice_ids.append(getattr(v, 'voice_id'))
-            elif isinstance(v, dict) and 'voice_id' in v:
-                voice_ids.append(v['voice_id'])
-            elif hasattr(v, 'model_dump'):
+            if hasattr(v, "voice_id"):
+                voice_ids.append(getattr(v, "voice_id"))
+            elif isinstance(v, dict) and "voice_id" in v:
+                voice_ids.append(v["voice_id"])
+            elif hasattr(v, "model_dump"):
                 try:
                     d = v.model_dump()
-                    if 'voice_id' in d:
-                        voice_ids.append(d['voice_id'])
+                    if "voice_id" in d:
+                        voice_ids.append(d["voice_id"])
                 except Exception:
                     continue
-        
+
         if voice_update.voice_id not in voice_ids:
             raise HTTPException(
                 status_code=404,
-                detail=f"Voice '{voice_update.voice_id}' not found. Available voices: {', '.join(voice_ids[:5])}"
+                detail=f"Voice '{voice_update.voice_id}' not found. Available voices: {', '.join(voice_ids[:5])}",
             )
-        
+
         # Update default voice
         config.tts.default_voice = voice_update.voice_id
-        
+
         return TTSConfigResponse(
             status="success",
             message=f"Default voice changed to '{voice_update.voice_id}'",
@@ -1027,15 +995,12 @@ async def update_tts_voice(
                 "auto_download_voices": config.tts.auto_download_voices,
             },
         )
-        
+
     except HTTPException:
         raise
     except Exception as e:
         logger.error(f"Failed to update voice: {e}")
-        raise HTTPException(
-            status_code=400,
-            detail=f"Voice update failed: {str(e)}"
-        )
+        raise HTTPException(status_code=400, detail=f"Voice update failed: {str(e)}")
 
 
 @router.post(
@@ -1049,16 +1014,16 @@ async def preview_voice(
 ) -> Response:
     """
     Preview a Piper voice with sample text.
-    
+
     **Note**: This endpoint is only available when Piper engine is active.
-    
+
     Args:
         preview: Preview request with voice ID and optional text
         config: Configuration dependency (injected)
-    
+
     Returns:
         Response with audio bytes (WAV format)
-    
+
     Raises:
         HTTPException 400: Wrong engine active (use Piper)
         HTTPException 404: Voice not found
@@ -1069,9 +1034,9 @@ async def preview_voice(
         if config.tts.default_engine != "piper":
             raise HTTPException(
                 status_code=400,
-                detail=f"Voice preview is only available for Piper TTS. Current engine: {config.tts.default_engine}. Switch engine with PATCH /api/speech/engine"
+                detail=f"Voice preview is only available for Piper TTS. Current engine: {config.tts.default_engine}. Switch engine with PATCH /api/speech/engine",
             )
-        
+
         tts_manager = get_tts_manager()
 
         # Synthesize preview. Offloaded to a worker thread -- see
@@ -1083,24 +1048,21 @@ async def preview_voice(
             speed=1.0,
             output_format="wav",
         )
-        
+
         return Response(
             content=audio_bytes,
             media_type="audio/wav",
             headers={
                 "Content-Disposition": f"attachment; filename=preview_{preview.voice_id}.wav",
                 "Content-Length": str(len(audio_bytes)),
-            }
+            },
         )
-        
+
     except HTTPException:
         raise
     except Exception as e:
         logger.error(f"Voice preview failed: {e}")
-        raise HTTPException(
-            status_code=500,
-            detail=f"Preview generation failed: {str(e)}"
-        )
+        raise HTTPException(status_code=500, detail=f"Preview generation failed: {str(e)}")
 
 
 # ========== QWEN3-TTS VOICE CLONING ENDPOINTS ==========
@@ -1112,19 +1074,19 @@ async def preview_voice(
 )
 async def clone_voice(
     voice_name: str = Form(..., description="Unique name for this voice"),
-    ref_text: Optional[str] = Form(None, description="Reference text transcript (improves quality)"),
+    ref_text: str | None = Form(None, description="Reference text transcript (improves quality)"),
     audio: UploadFile = File(..., description="Reference audio file (3-15 seconds, WAV/MP3)"),
     tts_manager: "UnifiedTTSManager" = Depends(require_qwen3),
 ) -> VoiceCloneResponse:
     """
     Create a cloned voice from audio sample.
-    
+
     Uploads an audio file (3-15 seconds) and extracts voice characteristics
     for use with Qwen3-TTS synthesis. Optionally provide reference text for
     better quality (ICL mode).
-    
+
     **Note**: This endpoint is only available when Qwen3 engine is active.
-    
+
     Args:
         voice_name: Unique identifier for this voice
         ref_text: Optional transcript of the audio
@@ -1133,7 +1095,7 @@ async def clone_voice(
 
     Returns:
         VoiceCloneResponse with created voice info
-    
+
     Raises:
         HTTPException 400: Invalid audio, voice name exists, or wrong engine
         HTTPException 503: Qwen3-TTS not available
@@ -1147,7 +1109,7 @@ async def clone_voice(
             audio_bytes = await audio.read()
             tmp.write(audio_bytes)
             tmp.flush()
-        
+
         try:
             # Extract voice embedding using Qwen3Manager. require_qwen3()
             # already guarantees qwen3_manager is not None.
@@ -1163,7 +1125,7 @@ async def clone_voice(
                 audio_path=tmp_path,
                 ref_text=ref_text,
             )
-            
+
             from src.utilities.tts.tts_manager import VoiceInfo
 
             # embedding.embedding is a 1-element array holding the *path* to
@@ -1172,9 +1134,7 @@ async def clone_voice(
             # always 1, so "len(...) * 4 bytes" always came out to 0.0KB
             # regardless of the real audio size. Stat the actual file instead.
             reference_audio_path = Path(str(embedding.embedding[0]))
-            audio_size_kb = (
-                reference_audio_path.stat().st_size / 1024 if reference_audio_path.exists() else 0.0
-            )
+            audio_size_kb = reference_audio_path.stat().st_size / 1024 if reference_audio_path.exists() else 0.0
 
             tts_manager.voice_catalog[voice_name] = VoiceInfo(
                 voice_id=voice_name,
@@ -1189,7 +1149,7 @@ async def clone_voice(
                 is_downloaded=True,
             )
             logger.info(f"Registered '{voice_name}' in TTS voice catalog")
-            
+
             return VoiceCloneResponse(
                 status="success",
                 message=f"Voice '{voice_name}' cloned successfully",
@@ -1200,15 +1160,12 @@ async def clone_voice(
         finally:
             # Cleanup temp file (permanent copy was made by extract_voice_embedding)
             tmp_path.unlink(missing_ok=True)
-    
+
     except HTTPException:
         raise
     except Exception as e:
         logger.error(f"Voice cloning failed: {e}")
-        raise HTTPException(
-            status_code=500,
-            detail=f"Voice cloning failed: {str(e)}"
-        )
+        raise HTTPException(status_code=500, detail=f"Voice cloning failed: {str(e)}")
 
 
 @router.get(
@@ -1238,29 +1195,28 @@ async def list_cloned_voices(
     try:
         qwen3_manager = tts_manager.qwen3_manager
         embeddings = qwen3_manager.list_cloned_voices()
-        
+
         voices = []
         for voice_id, embedding in embeddings.items():
-            voices.append(ClonedVoiceInfo(
-                voice_id=voice_id,
-                duration=embedding.duration,
-                sample_rate=embedding.sample_rate,
-                created_at=embedding.created_at,
-                has_ref_text=hasattr(embedding, 'ref_text') and embedding.ref_text is not None,
-            ))
-        
+            voices.append(
+                ClonedVoiceInfo(
+                    voice_id=voice_id,
+                    duration=embedding.duration,
+                    sample_rate=embedding.sample_rate,
+                    created_at=embedding.created_at,
+                    has_ref_text=hasattr(embedding, "ref_text") and embedding.ref_text is not None,
+                )
+            )
+
         return ClonedVoicesListResponse(
             status="success",
             voices=voices,
             count=len(voices),
         )
-    
+
     except Exception as e:
         logger.error(f"Failed to list cloned voices: {e}")
-        raise HTTPException(
-            status_code=500,
-            detail=f"Failed to list cloned voices: {str(e)}"
-        )
+        raise HTTPException(status_code=500, detail=f"Failed to list cloned voices: {str(e)}")
 
 
 @router.delete(
@@ -1292,23 +1248,17 @@ async def delete_cloned_voice(
     try:
         qwen3_manager = tts_manager.qwen3_manager
         success = qwen3_manager.delete_voice(voice_id)
-        
+
         if not success:
-            raise HTTPException(
-                status_code=404,
-                detail=f"Voice '{voice_id}' not found"
-            )
-        
+            raise HTTPException(status_code=404, detail=f"Voice '{voice_id}' not found")
+
         return {"status": "success", "message": f"Voice '{voice_id}' deleted"}
-    
+
     except HTTPException:
         raise
     except Exception as e:
         logger.error(f"Failed to delete voice: {e}")
-        raise HTTPException(
-            status_code=500,
-            detail=f"Failed to delete voice: {str(e)}"
-        )
+        raise HTTPException(status_code=500, detail=f"Failed to delete voice: {str(e)}")
 
 
 @router.post(
@@ -1351,32 +1301,30 @@ async def synthesize_qwen3(
             speed=request.speed,
             language=request.language,
         )
-        
+
         # Convert to WAV bytes
         import io
+
         import soundfile as sf
-        
+
         buffer = io.BytesIO()
-        sf.write(buffer, audio_array, sample_rate, format='WAV')
+        sf.write(buffer, audio_array, sample_rate, format="WAV")
         audio_bytes = buffer.getvalue()
-        
+
         return Response(
             content=audio_bytes,
             media_type="audio/wav",
             headers={
-                "Content-Disposition": f"attachment; filename=qwen3_speech.wav",
+                "Content-Disposition": "attachment; filename=qwen3_speech.wav",
                 "Content-Length": str(len(audio_bytes)),
-            }
+            },
         )
-    
+
     except HTTPException:
         raise
     except Exception as e:
         logger.error(f"Qwen3 synthesis failed: {e}")
-        raise HTTPException(
-            status_code=500,
-            detail=f"Synthesis failed: {str(e)}"
-        )
+        raise HTTPException(status_code=500, detail=f"Synthesis failed: {str(e)}")
 
 
 # ========== QWEN3 CONFIGURATION ENDPOINTS ==========
@@ -1391,19 +1339,19 @@ async def get_qwen3_config(
 ) -> Qwen3ConfigResponse:
     """
     Get current Qwen3-TTS configuration.
-    
+
     Args:
         config: Configuration dependency (injected)
-    
+
     Returns:
         Qwen3ConfigResponse with current settings
     """
     tts_manager = get_tts_manager()
     model_loaded = False
-    
-    if hasattr(tts_manager, 'qwen3_manager') and tts_manager.qwen3_manager:
+
+    if hasattr(tts_manager, "qwen3_manager") and tts_manager.qwen3_manager:
         model_loaded = tts_manager.qwen3_manager.model is not None
-    
+
     return Qwen3ConfigResponse(
         status="success",
         message="Qwen3 configuration retrieved",
@@ -1431,37 +1379,37 @@ async def update_qwen3_config(
 ) -> Qwen3ConfigResponse:
     """
     Update Qwen3-TTS configuration.
-    
+
     Args:
         updates: Configuration updates
         config: Configuration dependency (injected)
-    
+
     Returns:
         Qwen3ConfigResponse with updated settings
     """
     try:
         updated_fields = []
-        
+
         if updates.chunk_size is not None:
             config.qwen3.chunk_size = updates.chunk_size
             updated_fields.append(f"chunk_size={updates.chunk_size}")
-        
+
         if updates.auto_unload is not None:
             config.qwen3.auto_unload = updates.auto_unload
             updated_fields.append(f"auto_unload={updates.auto_unload}")
-        
+
         if updates.unload_timeout_seconds is not None:
             config.qwen3.unload_timeout_seconds = updates.unload_timeout_seconds
             updated_fields.append(f"unload_timeout_seconds={updates.unload_timeout_seconds}")
-        
+
         message = f"Updated: {', '.join(updated_fields)}" if updated_fields else "No changes"
         logger.info(f"Qwen3 config updated: {message}")
-        
+
         tts_manager = get_tts_manager()
         model_loaded = False
-        if hasattr(tts_manager, 'qwen3_manager') and tts_manager.qwen3_manager:
+        if hasattr(tts_manager, "qwen3_manager") and tts_manager.qwen3_manager:
             model_loaded = tts_manager.qwen3_manager.model is not None
-        
+
         return Qwen3ConfigResponse(
             status="success",
             message=message,
@@ -1475,13 +1423,10 @@ async def update_qwen3_config(
                 "model_loaded": model_loaded,
             },
         )
-        
+
     except Exception as e:
         logger.error(f"Failed to update Qwen3 config: {e}")
-        raise HTTPException(
-            status_code=400,
-            detail=f"Failed to update configuration: {str(e)}"
-        )
+        raise HTTPException(status_code=400, detail=f"Failed to update configuration: {str(e)}")
 
 
 @router.get(
@@ -1510,18 +1455,15 @@ async def get_qwen3_stats(
     try:
         qwen3_manager = tts_manager.qwen3_manager
         stats = qwen3_manager.get_stats()
-        
+
         return {
             "status": "success",
             "stats": stats,
         }
-    
+
     except Exception as e:
         logger.error(f"Failed to get stats: {e}")
-        raise HTTPException(
-            status_code=500,
-            detail=f"Failed to get statistics: {str(e)}"
-        )
+        raise HTTPException(status_code=500, detail=f"Failed to get statistics: {str(e)}")
 
 
 # ========== QWEN3-TTS VOICE GENERATION ENDPOINTS (VoiceDesign) ==========
@@ -1571,32 +1513,29 @@ async def generate_voice(
             language=request.language,
             speed=request.speed,
         )
-        
+
         # Convert to WAV bytes for base64 encoding
         buffer = io.BytesIO()
-        sf.write(buffer, audio_data, sample_rate, format='WAV')
+        sf.write(buffer, audio_data, sample_rate, format="WAV")
         buffer.seek(0)
-        audio_base64 = base64.b64encode(buffer.read()).decode('utf-8')
-        
+        audio_base64 = base64.b64encode(buffer.read()).decode("utf-8")
+
         duration = len(audio_data) / sample_rate
-        
+
         return VoiceGenerateResponse(
             status="success",
             audio_base64=audio_base64,
             sample_rate=sample_rate,
             duration_seconds=round(duration, 2),
         )
-        
+
     except HTTPException:
         raise
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         logger.error(f"Voice generation failed: {e}")
-        raise HTTPException(
-            status_code=500,
-            detail=f"Voice generation failed: {str(e)}"
-        )
+        raise HTTPException(status_code=500, detail=f"Voice generation failed: {str(e)}")
 
 
 @router.post(
@@ -1637,7 +1576,7 @@ async def design_and_save_voice(
     """
     try:
         qwen3_manager = tts_manager.qwen3_manager
-        
+
         # Design and save the voice. Offloaded to a worker thread -- see
         # synthesize_speech() above for why.
         embedding = await asyncio.to_thread(
@@ -1647,17 +1586,17 @@ async def design_and_save_voice(
             sample_text=request.sample_text,
             language=request.language,
         )
-        
+
         # Get the generated audio for preview
         audio_path = Path(str(embedding.embedding[0]))
         audio_data, sample_rate = sf.read(str(audio_path))
-        
+
         # Convert to base64 for response
         buffer = io.BytesIO()
-        sf.write(buffer, audio_data, sample_rate, format='WAV')
+        sf.write(buffer, audio_data, sample_rate, format="WAV")
         buffer.seek(0)
-        audio_base64 = base64.b64encode(buffer.read()).decode('utf-8')
-        
+        audio_base64 = base64.b64encode(buffer.read()).decode("utf-8")
+
         return DesignAndSaveResponse(
             status="success",
             message=f"Voice '{request.voice_id}' designed and saved successfully",
@@ -1667,17 +1606,14 @@ async def design_and_save_voice(
             duration_seconds=round(embedding.duration, 2),
             voice_description=request.voice_description,
         )
-        
+
     except HTTPException:
         raise
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         logger.error(f"Design and save failed: {e}")
-        raise HTTPException(
-            status_code=500,
-            detail=f"Design and save failed: {str(e)}"
-        )
+        raise HTTPException(status_code=500, detail=f"Design and save failed: {str(e)}")
 
 
 @router.get(
@@ -1709,21 +1645,18 @@ async def list_supported_languages(
     """
     try:
         qwen3_manager = tts_manager.qwen3_manager
-        
+
         # Get supported languages
         languages = qwen3_manager.get_supported_languages()
-        
+
         return SupportedLanguagesResponse(
             status="success",
             languages=languages,
             count=len(languages),
         )
-        
+
     except HTTPException:
         raise
     except Exception as e:
         logger.error(f"Failed to list languages: {e}")
-        raise HTTPException(
-            status_code=500,
-            detail=f"Failed to list languages: {str(e)}"
-        )
+        raise HTTPException(status_code=500, detail=f"Failed to list languages: {str(e)}")

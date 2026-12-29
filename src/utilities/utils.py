@@ -1,8 +1,8 @@
 import asyncio
 import logging
-import sys
 import os
 import re
+import sys
 import time
 from collections.abc import Awaitable
 from contextlib import asynccontextmanager, contextmanager
@@ -98,7 +98,7 @@ def ensure_config(config: Optional["OrionConfig"] = None, from_env: bool = True)
         Configuration object (either provided, from env, or default)
     """
     if config is None:
-        from .config import get_config, OrionConfig
+        from .config import OrionConfig, get_config
 
         try:
             return get_config(from_env=from_env)
@@ -566,7 +566,7 @@ async def run_with_timeout(coro: Awaitable, timeout: float, description: str = "
     """
     try:
         return await asyncio.wait_for(coro, timeout=timeout)
-    except asyncio.TimeoutError:
+    except TimeoutError:
         log_warning(f"{description} timed out after {timeout}s")
         return None
     except Exception as e:

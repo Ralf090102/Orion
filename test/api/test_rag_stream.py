@@ -51,9 +51,7 @@ class _FakeStreamGenerator:
         assert on_token is not None, "ask_stream() must pass a token callback"
 
         if include_sources:
-            assert on_sources is not None, (
-                "ask_stream() must pass a sources callback when include_sources is True"
-            )
+            assert on_sources is not None, "ask_stream() must pass a sources callback when include_sources is True"
             sources = [
                 {
                     "index": 1,
@@ -107,9 +105,7 @@ def test_ask_stream_does_not_error(stream_client):
 def test_ask_stream_sources_use_real_source_file_not_generic_key(stream_client):
     """r.metadata.get("source", ...) used to read the wrong key (should be
     "source_file") -- always fell back to "Unknown"."""
-    response = stream_client.post(
-        "/api/ask/stream", json={"query": "What is ML?", "k": 1, "include_sources": True}
-    )
+    response = stream_client.post("/api/ask/stream", json={"query": "What is ML?", "k": 1, "include_sources": True})
 
     assert '"citation":"ml.md"' in response.text.replace(" ", "")
 
@@ -119,9 +115,7 @@ def test_ask_stream_sources_arrive_before_tokens(stream_client):
     """Sources are formatted and handed to on_sources() before generation
     starts (see generate_rag_response), and ask_stream() forwards them to
     the queue in that order -- the SSE body should reflect it."""
-    response = stream_client.post(
-        "/api/ask/stream", json={"query": "What is ML?", "k": 1, "include_sources": True}
-    )
+    response = stream_client.post("/api/ask/stream", json={"query": "What is ML?", "k": 1, "include_sources": True})
 
     body = response.text
     sources_idx = body.index('"type":"sources"')

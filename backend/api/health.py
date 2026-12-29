@@ -5,26 +5,22 @@ Endpoints for system health checks, configuration, and status monitoring.
 """
 
 import logging
-from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, status
 
-from backend.dependencies import (
-    get_config_dependency,
-    get_database_stats,
-    get_retriever_dependency,
-    get_session_manager_dependency,
-)
+from backend import dependencies
+from backend.dependencies import get_config_dependency, get_database_stats
 from backend.metrics import metrics_collector
 from backend.models.ingestion import (
     FormatsResponse,
     KnowledgeBaseStats,
+    ReadyResponse,
     StatusResponse,
 )
 from src.core.ingest import get_supported_formats
-from src.core.llm import check_ollama_connection
-from src.retrieval.retriever import OrionRetriever
-from src.utilities.config import OrionConfig
+from src.core.llm import OllamaNotReadyError, check_ollama_connection, require_model
+from src.retrieval.vector_store import create_vector_store
+from src.utilities.config import VERSION, OrionConfig
 
 logger = logging.getLogger(__name__)
 
@@ -41,14 +37,14 @@ router = APIRouter()
 async def health_check():
     """
     Basic health check endpoint.
-    
+
     Returns:
         Simple status message
     """
     return {
         "status": "healthy",
         "service": "orion-backend-api",
-        "version": "1.0.0",
+        "version": VERSION,
     }
 
 
@@ -60,54 +56,50 @@ async def health_check():
     description="Comprehensive system status including KB stats, GPU, and Ollama",
     tags=["Health"],
 )
-async def get_status(
-    config: OrionConfig = Depends(get_config_dependency),
-    retriever: OrionRetriever = Depends(get_retriever_dependency),
-):
+def get_status(config: OrionConfig = Depends(get_config_dependency)):
     """
     Get comprehensive system status.
-    
+
     Returns system information including:
     - Knowledge base statistics
     - GPU availability and details
     - Ollama service status
     - Current model configuration
-    
+
     Args:
         config: Configuration instance (injected)
-        retriever: Retriever instance (injected)
-        
+
     Returns:
         StatusResponse with complete system information
     """
     try:
         # Get knowledge base stats from vector store
-        kb_stats_raw = retriever.vector_store.get_collection_stats()
-        
+        kb_stats_raw = create_vector_store(config=config).get_collection_stats()
+
         kb_stats = KnowledgeBaseStats(
-            total_chunks=kb_stats_raw.get("total_chunks", 0),
+            total_chunks=kb_stats_raw.get("document_count", 0),
             unique_files=kb_stats_raw.get("unique_files", 0),
             collection_name=kb_stats_raw.get("collection_name", ""),
             persist_directory=kb_stats_raw.get("persist_directory", ""),
             file_type_distribution=kb_stats_raw.get("file_type_distribution", {}),
         )
-        
+
     except Exception as e:
         logger.error(f"Failed to get knowledge base stats: {e}")
-        # Return empty stats if retriever not initialized
         kb_stats = KnowledgeBaseStats()
-    
+
     # Check GPU availability — always probe hardware regardless of config.gpu.enabled
     gpu_available = False
     gpu_name = None
     try:
         import torch
+
         if torch.cuda.is_available():
             gpu_available = True
             gpu_name = torch.cuda.get_device_name(0)
     except ImportError:
         logger.warning("PyTorch not installed, GPU unavailable")
-    
+
     # Check Ollama connection
     ollama_available = False
     if config.system.ollama_health_check:
@@ -115,11 +107,11 @@ async def get_status(
             ollama_available = check_ollama_connection()
         except Exception as e:
             logger.warning(f"Failed to check Ollama connection: {e}")
-    
+
     # Check TTS status
     tts_engine = config.tts.default_engine if config.tts.enabled else None
     qwen3_available = config.qwen3.enabled and gpu_available
-    
+
     return StatusResponse(
         status="healthy" if ollama_available else "degraded",
         version=config.version,
@@ -147,11 +139,11 @@ async def get_config(
 ):
     """
     Get current system configuration.
-    
+
     Args:
         config: Configuration instance (injected)
         detailed: If True, return full config. If False, return summary
-        
+
     Returns:
         Configuration dictionary
     """
@@ -161,7 +153,7 @@ async def get_config(
             "status": "success",
             "config": config.model_dump(),
         }
-    
+
     # Return configuration summary
     return {
         "status": "success",
@@ -211,41 +203,54 @@ async def get_config(
 async def get_formats():
     """
     Get supported file formats.
-    
+
     Returns list of file extensions that can be ingested,
     grouped by category (Documents, Code, Data, Web, Config).
-    
+
     Returns:
         FormatsResponse with all supported formats
     """
     try:
         # Get all supported formats from ingestion module
         supported = get_supported_formats()
-        
+
         # Group by category
         categories = {
-            "Documents": [".pdf", ".docx", ".doc", ".pptx", ".xlsx", ".txt", ".md", ".rtf"],
+            "Documents": [".pdf", ".docx", ".pptx", ".xlsx", ".txt", ".md", ".rtf"],
             "Data": [".csv", ".json", ".xml", ".yaml", ".yml"],
             "Code": [
-                ".py", ".js", ".ts", ".java", ".cpp", ".c", ".h", ".hpp",
-                ".cs", ".go", ".rs", ".rb", ".php", ".swift", ".kt",
+                ".py",
+                ".js",
+                ".ts",
+                ".java",
+                ".cpp",
+                ".c",
+                ".h",
+                ".hpp",
+                ".cs",
+                ".go",
+                ".rs",
+                ".rb",
+                ".php",
+                ".swift",
+                ".kt",
             ],
             "Web": [".html", ".css", ".scss", ".jsx", ".tsx", ".vue"],
             "Config": [".ini", ".conf", ".toml"],
         }
-        
+
         formats_by_category = {}
         for category, extensions in categories.items():
             category_formats = [ext for ext in extensions if ext in supported]
             if category_formats:
                 formats_by_category[category] = category_formats
-        
+
         return FormatsResponse(
             total_formats=len(supported),
             formats_by_category=formats_by_category,
             all_formats=sorted(supported),
         )
-        
+
     except Exception as e:
         logger.error(f"Failed to get supported formats: {e}")
         raise HTTPException(
@@ -264,10 +269,10 @@ async def get_formats():
 async def get_db_stats():
     """
     Get session database statistics.
-    
+
     Returns information about the SQLite session database,
     including total sessions, messages, tokens, and file size.
-    
+
     Returns:
         Database statistics dictionary
     """
@@ -288,65 +293,34 @@ async def get_db_stats():
 # ========== READINESS CHECK ==========
 @router.get(
     "/api/ready",
+    response_model=ReadyResponse,
     summary="Readiness check",
-    description="Check if all services are ready (Ollama, vector store, etc.)",
+    description="What an answer needs, and whether it is there: the search models, Ollama and its model",
     tags=["Health"],
 )
-async def readiness_check(
-    config: OrionConfig = Depends(get_config_dependency),
-):
+def readiness_check(config: OrionConfig = Depends(get_config_dependency)):
     """
-    Readiness check for all services.
-    
-    Checks if the system is fully ready to handle requests:
-    - Ollama connection
-    - Vector store availability
-    - Required models loaded
-    
-    Args:
-        config: Configuration instance (injected)
-        
+    Tell whether a question can be answered now.
+
+    Ollama is asked each time, which takes 0.01 seconds, or 0.8 if it is off.
+
     Returns:
-        Readiness status and details
+        ReadyResponse. While the search models are loading, a question can be sent, and waits. Without
+        them, it is answered without the documents.
     """
-    ready = True
-    checks = {}
-    
-    # Check Ollama
+    models, models_error = dependencies.search_models
+    problem = None
     try:
-        ollama_ok = check_ollama_connection()
-        checks["ollama"] = "ready" if ollama_ok else "unavailable"
-        if not ollama_ok and config.system.require_ollama:
-            ready = False
-    except Exception as e:
-        checks["ollama"] = f"error: {str(e)}"
-        if config.system.require_ollama:
-            ready = False
-    
-    # Check vector store
-    try:
-        # Try to get a retriever instance (will lazy-load if needed)
-        from backend.dependencies import get_retriever_dependency
-        retriever = get_retriever_dependency(config)
-        checks["vector_store"] = "ready"
-    except Exception as e:
-        checks["vector_store"] = f"error: {str(e)}"
-        ready = False
-    
-    # Check session manager
-    try:
-        from backend.dependencies import get_session_manager_dependency
-        session_manager = get_session_manager_dependency()
-        checks["session_manager"] = "ready"
-    except Exception as e:
-        checks["session_manager"] = f"error: {str(e)}"
-        # Session manager failure is not critical
-    
-    return {
-        "ready": ready,
-        "status": "ready" if ready else "not_ready",
-        "checks": checks,
-    }
+        require_model(config.rag.llm.model)
+    except OllamaNotReadyError as e:
+        problem = e.code
+    return ReadyResponse(
+        models=models,
+        models_error=models_error,
+        ollama="off" if problem == "ollama_off" else "running",
+        model={"ollama_off": None, "model_missing": "missing"}.get(problem, "installed"),
+        model_name=config.rag.llm.model,
+    )
 
 
 # ========== METRICS ==========

@@ -1,31 +1,30 @@
 // src-tauri/src/commands.rs
-use crate::backend::BackendState;
+use crate::backend::{BackendState, ServiceState};
 use tauri::State;
 
-#[tauri::command]
-pub async fn get_backend_status() -> Result<String, String> {
-    log::info!("Checking backend status...");
-    
-    // Try to ping the health endpoint
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(2))
-        .build()
-        .map_err(|e| e.to_string())?;
+#[derive(serde::Serialize)]
+pub struct ServiceReport {
+    #[serde(flatten)]
+    state: ServiceState,
+    port: u16,
+}
 
-    match client.get("http://127.0.0.1:8000/health").send().await {
-        Ok(response) if response.status().is_success() => {
-            log::info!("Backend is running");
-            Ok("running".to_string())
-        }
-        Ok(response) => {
-            log::warn!("Backend returned unexpected status: {}", response.status());
-            Ok("error".to_string())
-        }
-        Err(e) => {
-            log::warn!("Backend not responding: {}", e);
-            Ok("stopped".to_string())
-        }
-    }
+/// Whether this app's own backend is starting, running, stopped or ended, and with which code.
+#[tauri::command]
+pub async fn get_service_state(state: State<'_, BackendState>) -> Result<ServiceReport, String> {
+    let mut backend = state.backend.lock().unwrap();
+    Ok(ServiceReport { state: backend.check_state(), port: backend.port() })
+}
+
+/// The same for the settings page, in the words it knows.
+#[tauri::command]
+pub async fn get_backend_status(state: State<'_, BackendState>) -> Result<String, String> {
+    let status = match state.backend.lock().unwrap().check_state() {
+        ServiceState::Starting => "starting",
+        ServiceState::Running => "running",
+        ServiceState::Stopped | ServiceState::Ended { .. } => "stopped",
+    };
+    Ok(status.to_string())
 }
 
 #[tauri::command]

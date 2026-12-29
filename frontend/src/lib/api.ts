@@ -47,6 +47,18 @@ export interface SessionListResponse {
 	sessions: Session[];
 }
 
+/** One file in the knowledge base */
+export interface StoredDocument {
+	id: string;
+	name: string;
+	folder: string;
+	type: string;
+	passages: number;
+	ingested_at: string | null;
+	/** null if the drive didn't answer in time */
+	on_disk: boolean | null;
+}
+
 /**
  * Generic fetch wrapper with error handling
  */
@@ -153,6 +165,17 @@ export const api = {
 		clear: () =>
 			fetchAPI<{ status: string }>('/api/ingest/clear', {
 				method: 'POST',
+			}),
+	},
+
+	// Documents
+	documents: {
+		list: async () =>
+			(await fetchAPI<{ documents: StoredDocument[] }>('/api/documents')).documents,
+
+		delete: (id: string) =>
+			fetchAPI<{ id: string; passages: number }>(`/api/documents/${id}`, {
+				method: 'DELETE',
 			}),
 	},
 

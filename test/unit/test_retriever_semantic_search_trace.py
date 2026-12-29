@@ -32,9 +32,7 @@ def retriever(monkeypatch):
         SearchResult(document_id="d1", content="c", metadata={}, score=0.9, search_type="semantic"),
         SearchResult(document_id="d2", content="c", metadata={}, score=0.8, search_type="semantic"),
     ]
-    monkeypatch.setattr(
-        "src.retrieval.retriever.SemanticSearcher", lambda *a, **kw: fake_semantic_searcher
-    )
+    monkeypatch.setattr("src.retrieval.retriever.SemanticSearcher", lambda *a, **kw: fake_semantic_searcher)
     return r
 
 

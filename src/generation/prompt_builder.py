@@ -7,11 +7,11 @@ Manages token budgets, context formatting, and intelligent RAG triggering.
 
 import re
 from dataclasses import dataclass, field
-from pathlib import Path
-from typing import TYPE_CHECKING, List, Optional
+from typing import TYPE_CHECKING, Optional
 
 from src.generation.context_preparer import PreparedContext
-from src.utilities.utils import ensure_config, log_debug, log_info, log_warning
+from src.utilities.config import LLMConfig
+from src.utilities.utils import ensure_config, log_debug, log_warning
 
 # Voice conversation mode instructions - prepended to system prompt when voice_mode=True
 VOICE_MODE_INSTRUCTIONS = """
@@ -29,6 +29,29 @@ Rules:
 
 Remember: This is speech, not text. Think "podcast conversation" not "written essay".
 """
+
+# In place of the default system prompt when there are no passages: that one says to use and cite them
+SYSTEM_PROMPT_WITHOUT_PASSAGES = "You are Orion, a helpful AI assistant."
+
+# Added to the system prompt when a search gave nothing: {grounding: (why, how to say it)}
+NOTHING_FOUND = {
+    "none": (
+        "The user's documents were searched, and nothing in them matched this message.",
+        "I found nothing about this in your documents.",
+    ),
+    "empty": (
+        "The user hasn't added any documents yet, so there was nothing to search.",
+        "You haven't added any documents yet.",
+    ),
+    "failed": (
+        "The search of the user's documents failed, so you have nothing from them.",
+        "I couldn't search your documents this time.",
+    ),
+}
+SAY_SO = (
+    'IMPORTANT: {why} Tell the user so in your first sentence, for example: "{example}" After that you may '
+    "answer from general knowledge, but say that it does not come from their documents, and cite nothing."
+)
 
 if TYPE_CHECKING:
     from src.utilities.config import OrionConfig
@@ -60,11 +83,11 @@ class PromptComponents:
     system_prompt: str
     context: str = ""
     query: str = ""
-    history: List[ConversationMessage] = field(default_factory=list)
-    citations: List[dict] = field(default_factory=list)
+    history: list[ConversationMessage] = field(default_factory=list)
+    citations: list[dict] = field(default_factory=list)
     total_tokens: int = 0
 
-    def to_messages(self) -> List[dict]:
+    def to_messages(self) -> list[dict]:
         """
         Convert to Ollama chat messages format.
 
@@ -109,16 +132,13 @@ class PromptBuilder:
         self.generation_config = self.config.rag.generation
         self.llm_config = self.config.rag.llm
 
-        # Conversation history (chat mode only)
-        self.conversation_history: List[ConversationMessage] = []
-
         # RAG trigger keywords for manual mode
         self.manual_trigger_keywords = ["search:", "find:", "lookup:", "rag:"]
 
     # ========== RAG MODE ==========
 
     def build_rag_prompt(
-        self, query: str, contexts: list[PreparedContext], include_citations: Optional[bool] = None
+        self, query: str, contexts: list[PreparedContext], include_citations: bool | None = None
     ) -> PromptComponents:
         """
         Build a stateless RAG prompt with citations.
@@ -148,13 +168,7 @@ class PromptBuilder:
             # citation_text is the best human-readable label available --
             # it's already formatted per source type (title, "title, p. N",
             # etc.) -- so prefer it over the raw filename.
-            source = (
-                result.citation_text
-                or result.title
-                or result.normalized_source_file
-                or result.source_file
-                or "Unknown"
-            )
+            source = result.citation_text or result.title or result.normalized_source_file or result.source_file or "Unknown"
             content = result.text
             score = result.final_score
 
@@ -223,9 +237,10 @@ class PromptBuilder:
     def build_chat_prompt(
         self,
         query: str,
-        contexts: Optional[List[PreparedContext]] = None,
-        force_rag: bool = False,
+        contexts: list[PreparedContext] | None = None,
+        history: list[ConversationMessage] | None = None,
         voice_mode: bool = False,
+        grounding: str = "off",
     ) -> PromptComponents:
         """
         Build a conversational prompt with optional RAG augmentation.
@@ -234,13 +249,17 @@ class PromptBuilder:
             query: User's message
             contexts: Optional PreparedContext list (from
                 ContextPreparer.prepare()), if RAG triggered
-            force_rag: Force inclusion of RAG context even if contexts is None
+            history: The chat so far, without this message. Several chats share this
+                builder, so it keeps none itself.
             voice_mode: If True, prepend voice conversation instructions for brief, TTS-friendly responses
+            grounding: What the answer rests on (see what_it_rests_on() in generate.py). It tells why there
+                are no contexts.
 
         Returns:
             PromptComponents with conversation history and optional context
         """
-        log_debug(f"Building chat prompt (history: {len(self.conversation_history)} messages, voice_mode={voice_mode})", self.config)
+        history = (history or [])[-self.generation_config.max_history_messages * 2 :]  # a question and an answer each
+        log_debug(f"Building chat prompt (history: {len(history)} messages, voice_mode={voice_mode})", self.config)
 
         # Determine if we should use RAG context
         use_rag = contexts is not None and len(contexts) > 0
@@ -253,11 +272,7 @@ class PromptBuilder:
 
             for result in contexts:
                 source = (
-                    result.citation_text
-                    or result.title
-                    or result.normalized_source_file
-                    or result.source_file
-                    or "document"
+                    result.citation_text or result.title or result.normalized_source_file or result.source_file or "document"
                 )
                 content = result.text
                 context_parts.append(f"[From: {source}]\n{content}")
@@ -269,14 +284,17 @@ class PromptBuilder:
 
         # Build system prompt for chat mode
         # In voice mode, use voice-optimized instructions instead of standard chat instructions
+        own_prompt = self.llm_config.system_prompt
+        if not use_rag and own_prompt == LLMConfig.system_prompt:
+            own_prompt = SYSTEM_PROMPT_WITHOUT_PASSAGES
         if voice_mode:
-            system_prompt = f"{self.llm_config.system_prompt}\n{VOICE_MODE_INSTRUCTIONS}"
+            system_prompt = f"{own_prompt}\n{VOICE_MODE_INSTRUCTIONS}"
             if use_rag:
                 system_prompt += "\nYou have access to knowledge base information - summarize it briefly and conversationally."
             log_debug("Using voice mode instructions for brief, TTS-friendly responses", self.config)
         elif use_rag:
             system_prompt = (
-                f"{self.llm_config.system_prompt}\n\n"
+                f"{own_prompt}\n\n"
                 "CHAT MODE INSTRUCTIONS:\n"
                 "• You're having a casual, friendly conversation with the user\n"
                 "• Use the conversation history to remember what you've discussed\n"
@@ -300,7 +318,7 @@ class PromptBuilder:
             )
         else:
             system_prompt = (
-                f"{self.llm_config.system_prompt}\n\n"
+                f"{own_prompt}\n\n"
                 "CHAT MODE INSTRUCTIONS:\n"
                 "• You're having a casual, friendly conversation with the user\n"
                 "• Use the conversation history to maintain context and build on previous messages\n"
@@ -308,19 +326,19 @@ class PromptBuilder:
                 "• Use contractions and casual language (it's, you're, that's)\n"
                 "• Keep it conversational - avoid formal or academic tone\n"
                 "• Phrases like 'Yeah', 'Actually', 'So', 'Basically' are totally fine\n"
-                "• Be concise unless the user wants more depth\n"
-                "• Feel free to acknowledge previous conversation ('As I mentioned before...')"
+                "• Be concise unless the user wants more depth"
             )
+        if not use_rag and grounding in NOTHING_FOUND:
+            why, example = NOTHING_FOUND[grounding]
+            system_prompt += "\n\n" + SAY_SO.format(why=why, example=example)
 
         # Trim history to fit token budget
         trimmed_history = self._trim_history_to_budget(
-            system_prompt=system_prompt, context=formatted_context, query=query
+            history, system_prompt=system_prompt, context=formatted_context, query=query
         )
 
         # Calculate total tokens
-        total_tokens = self._estimate_total_tokens_with_history(
-            system_prompt, formatted_context, query, trimmed_history
-        )
+        total_tokens = self._estimate_total_tokens_with_history(system_prompt, formatted_context, query, trimmed_history)
 
         log_debug(f"Chat prompt built: {total_tokens} tokens, {len(trimmed_history)} history messages", self.config)
 
@@ -332,70 +350,19 @@ class PromptBuilder:
             total_tokens=total_tokens,
         )
 
-    # ========== CONVERSATION MANAGEMENT ==========
-
-    def add_to_history(self, role: str, content: str) -> None:
-        """
-        Add a message to conversation history.
-
-        Args:
-            role: "user" or "assistant"
-            content: Message content
-        """
-        if role not in ("user", "assistant"):
-            log_warning(f"Invalid role '{role}', expected 'user' or 'assistant'", self.config)
-            return
-
-        message = ConversationMessage(role=role, content=content)
-        self.conversation_history.append(message)
-
-        log_debug(f"Added {role} message to history ({message.tokens} tokens)", self.config)
-
-        # Enforce max_history_messages limit (keep most recent)
-        max_messages = self.generation_config.max_history_messages * 2  # *2 for user+assistant pairs
-        if len(self.conversation_history) > max_messages:
-            removed = self.conversation_history[: len(self.conversation_history) - max_messages]
-            self.conversation_history = self.conversation_history[-max_messages:]
-            log_debug(f"Trimmed {len(removed)} old messages from history", self.config)
-
-    def clear_history(self) -> None:
-        """Clear conversation history (start new conversation)"""
-        count = len(self.conversation_history)
-        self.conversation_history.clear()
-        log_info(f"Cleared conversation history ({count} messages)", self.config)
-
-    def get_history_summary(self) -> dict:
-        """
-        Get summary of conversation history.
-
-        Returns:
-            Dictionary with history stats
-        """
-        total_tokens = sum(msg.tokens for msg in self.conversation_history)
-        user_messages = sum(1 for msg in self.conversation_history if msg.role == "user")
-        assistant_messages = sum(1 for msg in self.conversation_history if msg.role == "assistant")
-
-        return {
-            "total_messages": len(self.conversation_history),
-            "user_messages": user_messages,
-            "assistant_messages": assistant_messages,
-            "total_tokens": total_tokens,
-        }
-
     # ========== RAG TRIGGERING LOGIC ==========
 
-    def should_retrieve_rag(self, query: str) -> bool:
+    def should_retrieve_rag(self, query: str, mode: str) -> bool:
         """
         Determine if RAG retrieval should be triggered for a chat message.
 
         Args:
             query: User's message
+            mode: "always", "never", "manual" or "auto"
 
         Returns:
             True if RAG retrieval should happen, False otherwise
         """
-        mode = self.generation_config.rag_trigger_mode
-
         if mode == "always":
             return True
         elif mode == "never":
@@ -503,7 +470,7 @@ class PromptBuilder:
         return total
 
     def _estimate_total_tokens_with_history(
-        self, system_prompt: str, context: str, query: str, history: List[ConversationMessage]
+        self, system_prompt: str, context: str, query: str, history: list[ConversationMessage]
     ) -> int:
         """Estimate total tokens for chat prompt with history"""
         total = self._estimate_total_tokens(system_prompt, context, query)
@@ -511,14 +478,15 @@ class PromptBuilder:
         return total
 
     def _trim_history_to_budget(
-        self, system_prompt: str, context: str, query: str
-    ) -> List[ConversationMessage]:
+        self, history: list[ConversationMessage], system_prompt: str, context: str, query: str
+    ) -> list[ConversationMessage]:
         """
         Trim conversation history to fit within token budget.
 
         Keeps most recent messages that fit within budget.
 
         Args:
+            history: The chat so far
             system_prompt: System prompt text
             context: RAG context text (if any)
             query: Current query
@@ -543,16 +511,16 @@ class PromptBuilder:
         current_tokens = 0
 
         # Iterate backwards (most recent first)
-        for message in reversed(self.conversation_history):
+        for message in reversed(history):
             if current_tokens + message.tokens <= available_for_history:
                 trimmed_history.insert(0, message)  # Insert at beginning to maintain order
                 current_tokens += message.tokens
             else:
                 break
 
-        if len(trimmed_history) < len(self.conversation_history):
+        if len(trimmed_history) < len(history):
             log_debug(
-                f"Trimmed history: {len(self.conversation_history)} -> {len(trimmed_history)} messages",
+                f"Trimmed history: {len(history)} -> {len(trimmed_history)} messages",
                 self.config,
             )
 
@@ -560,7 +528,7 @@ class PromptBuilder:
 
     # ========== UTILITY METHODS ==========
 
-    def format_sources(self, citations: List[dict]) -> str:
+    def format_sources(self, citations: list[dict]) -> str:
         """
         Format citation sources for display.
 
@@ -584,25 +552,6 @@ class PromptBuilder:
 
         return "\n".join(sources_lines)
 
-    def get_token_budget_info(self) -> dict:
-        """
-        Get current token budget information.
-
-        Returns:
-            Dictionary with token budget details
-        """
-        history_tokens = sum(msg.tokens for msg in self.conversation_history)
-
-        return {
-            "max_total_tokens": self.generation_config.max_total_tokens,
-            "reserve_for_response": self.generation_config.reserve_tokens_for_response,
-            "history_tokens": history_tokens,
-            "history_messages": len(self.conversation_history),
-            "available_for_context": self.generation_config.max_total_tokens
-            - self.generation_config.reserve_tokens_for_response
-            - history_tokens,
-        }
-
 
 # ========== CONVENIENCE FUNCTIONS ==========
 
@@ -625,8 +574,6 @@ def create_prompt_builder(config: Optional["OrionConfig"] = None) -> PromptBuild
         messages = prompt.to_messages()
 
         # Chat mode
-        prompt = builder.build_chat_prompt(query, contexts)
-        builder.add_to_history("user", query)
-        builder.add_to_history("assistant", response)
+        prompt = builder.build_chat_prompt(query, contexts, history)
     """
     return PromptBuilder(config=config)

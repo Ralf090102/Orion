@@ -17,12 +17,12 @@ import numpy as np
 # pull in the whole ML stack before Uvicorn ever binds the port. See
 # src/retrieval/reranker.py and src/retrieval/vector_store.py for the same
 # pattern applied to their own heavy dependencies.
+from src.retrieval.loaded_models import shared_model
 from src.utilities.utils import (
     ensure_config,
     log_debug,
     log_error,
     log_info,
-    log_success,
     log_warning,
     timer,
 )
@@ -40,15 +40,13 @@ class EmbeddingCache:
     def __init__(self, cache_path: Path):
         self.cache_path = cache_path
         self.conn = sqlite3.connect(str(cache_path), check_same_thread=False)
-        self.conn.execute(
-            """
+        self.conn.execute("""
             CREATE TABLE IF NOT EXISTS embeddings (
                 key TEXT PRIMARY KEY,
                 embedding BLOB,
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )
-            """
-        )
+            """)
         self.conn.execute("CREATE INDEX IF NOT EXISTS idx_key ON embeddings(key)")
         self.conn.commit()
 
@@ -123,7 +121,7 @@ class EmbeddingManager:
                 log_warning(
                     "GPU acceleration requested but CUDA not available. "
                     "Install PyTorch with CUDA: pip install torch --index-url https://download.pytorch.org/whl/cu128",
-                    config=self.config
+                    config=self.config,
                 )
             log_info("Using CPU for embeddings", config=self.config)
 
@@ -158,15 +156,13 @@ class EmbeddingManager:
 
     def _load_model(self) -> None:
         """Load the embedding model based on configuration."""
-        from sentence_transformers import SentenceTransformer
-
         model_name = self.config.rag.embedding.model
 
         try:
-            log_info(f"Loading embedding model: {model_name}", config=self.config)
-
-            # Load any sentence-transformers model
-            self.model = SentenceTransformer(model_name, device=self.device)
+            # Any sentence-transformers model. Without these two files it loads too, but makes other vectors.
+            self.model = shared_model(
+                "SentenceTransformer", model_name, self.device, needs=("modules.json", "sentence_bert_config.json")
+            )
 
             # Set to evaluation mode
             self.model.eval()
@@ -177,15 +173,13 @@ class EmbeddingManager:
                 max_length = getattr(self.model, "max_seq_length", 512)
                 log_debug(f"Model max sequence length: {max_length}", self.config)
 
-            log_success(f"Successfully loaded model: {model_name} (dim={self.get_embedding_dimension()})", config=self.config)
-
         except Exception as e:
             log_error(f"Failed to load embedding model {model_name}: {e}", config=self.config)
             raise RuntimeError(f"Embedding model failed to load: {e}")
 
     def _get_cache_key(self, text: str) -> str:
-        """Generate cache key for text."""
-        return hashlib.md5(text.encode("utf-8")).hexdigest()
+        """Generate cache key for text. Each model has its own embedding of it."""
+        return hashlib.md5(f"{self.config.rag.embedding.model}\n{text}".encode()).hexdigest()
 
     def _load_from_cache(self, cache_key: str) -> list[float] | None:
         """Load embedding from cache if available."""

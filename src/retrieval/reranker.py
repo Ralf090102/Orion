@@ -16,8 +16,9 @@ relevance ranking after initial retrieval.
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any
 
+from src.retrieval.loaded_models import shared_model
 from src.utilities.utils import ensure_config, log_debug, log_error, log_info, log_warning, timer
 
 if TYPE_CHECKING:
@@ -34,9 +35,9 @@ class Document:
     def __init__(
         self,
         content: str,
-        metadata: Optional[dict[str, Any]] = None,
+        metadata: dict[str, Any] | None = None,
         score: float = 0.0,
-        doc_id: Optional[str] = None,
+        doc_id: str | None = None,
     ):
         self.content = content
         self.metadata = metadata or {}
@@ -53,7 +54,7 @@ class RerankerManager:
     Supports any sentence-transformers compatible cross-encoder.
     """
 
-    def __init__(self, config: Optional["OrionConfig"] = None):
+    def __init__(self, config: OrionConfig | None = None):
         """
         Initialize the reranker manager.
 
@@ -64,21 +65,17 @@ class RerankerManager:
 
         self.config = ensure_config(config)
         self.reranker_config = self.config.rag.reranker
-        self.model: Optional[CrossEncoder] = None
+        self.model: CrossEncoder | None = None
         self._device = "cuda" if (self.config.gpu.enabled and torch.cuda.is_available()) else "cpu"
 
         log_info(f"Initializing reranker with model: {self.reranker_config.model}", config=self.config)
         log_info(f"Using device: {self._device}", config=self.config)
 
-    def _initialize_model(self) -> None:
-        """Initialize the reranker model if not already loaded."""
+    def load_model(self) -> None:
+        """Get the reranker model, unless this was done before. The first question does it, or the warm-up."""
         if self.model is None:
             try:
-                from sentence_transformers import CrossEncoder
-
-                log_info(f"Loading cross-encoder model: {self.reranker_config.model}", config=self.config)
-                self.model = CrossEncoder(self.reranker_config.model, device=self._device, max_length=512)
-                log_info("Cross-encoder model loaded successfully", config=self.config)
+                self.model = shared_model("CrossEncoder", self.reranker_config.model, self._device, max_length=512)
             except Exception as e:
                 log_error(f"Failed to load cross-encoder model: {e}", config=self.config)
                 raise RuntimeError(f"Could not initialize reranker model: {e}")
@@ -88,7 +85,7 @@ class RerankerManager:
         self,
         query: str,
         documents: list[Document],
-        top_k: Optional[int] = None,
+        top_k: int | None = None,
     ) -> list[Document]:
         """
         Rerank documents based on relevance to query using cross-encoder.
@@ -109,86 +106,70 @@ class RerankerManager:
             log_warning("Empty query provided for reranking", config=self.config)
             return documents
 
-        self._initialize_model()
-
-        if self.model is None:
-            log_error("Reranker model not available", config=self.config)
-            return documents
+        self.load_model()
 
         top_k = top_k or self.reranker_config.top_k
         log_info(f"Reranking {len(documents)} documents with top_k={top_k}", config=self.config)
 
-        try:
-            # Prepare query-document pairs
-            pairs = [(query, doc.content) for doc in documents]
+        # Prepare query-document pairs
+        pairs = [(query, doc.content) for doc in documents]
 
-            # Batch processing for efficiency
-            batch_size = self.reranker_config.batch_size
-            all_scores = []
+        # Batch processing for efficiency
+        batch_size = self.reranker_config.batch_size
+        all_scores = []
 
-            for i in range(0, len(pairs), batch_size):
-                batch_pairs = pairs[i : i + batch_size]
-                batch_scores = self.model.predict(batch_pairs)
-                
-                # Ensure scores are floats
-                if hasattr(batch_scores, "__iter__") and not isinstance(batch_scores, str):
-                    all_scores.extend([float(score) for score in batch_scores])
-                else:
-                    all_scores.append(float(batch_scores))
+        for i in range(0, len(pairs), batch_size):
+            batch_pairs = pairs[i : i + batch_size]
+            batch_scores = self.model.predict(batch_pairs)
 
-            # Create reranked documents with updated scores
-            reranked_docs = []
-            for doc, score in zip(documents, all_scores):
-                reranked_doc = Document(
-                    content=doc.content,
-                    metadata=doc.metadata.copy() if doc.metadata else {},
-                    score=float(score),
-                    doc_id=doc.doc_id,
-                )
-                
-                # Add reranking metadata
-                if reranked_doc.metadata is not None:
-                    reranked_doc.metadata["rerank_score"] = float(score)
-                    reranked_doc.metadata["original_score"] = doc.score
-                
-                reranked_docs.append(reranked_doc)
+            # Ensure scores are floats
+            if hasattr(batch_scores, "__iter__") and not isinstance(batch_scores, str):
+                all_scores.extend([float(score) for score in batch_scores])
+            else:
+                all_scores.append(float(batch_scores))
 
-            # Filter by score threshold
-            filtered_docs = [
-                doc for doc in reranked_docs
-                if doc.score >= self.reranker_config.score_threshold
-            ]
-
-            # Sort by score (highest first)
-            filtered_docs.sort(key=lambda x: x.score, reverse=True)
-
-            # Return top_k results
-            result = filtered_docs[:top_k]
-
-            log_info(
-                f"Reranking complete: {len(result)} documents returned "
-                f"(filtered {len(reranked_docs) - len(filtered_docs)} below threshold {self.reranker_config.score_threshold})",
-                config=self.config
+        # Create reranked documents with updated scores
+        reranked_docs = []
+        for doc, score in zip(documents, all_scores):
+            reranked_doc = Document(
+                content=doc.content,
+                metadata=doc.metadata.copy() if doc.metadata else {},
+                score=float(score),
+                doc_id=doc.doc_id,
             )
 
-            if result:
-                log_debug(
-                    f"Top result score: {result[0].score:.4f}, Bottom result score: {result[-1].score:.4f}",
-                    self.config
-                )
+            # Add reranking metadata
+            if reranked_doc.metadata is not None:
+                reranked_doc.metadata["rerank_score"] = float(score)
+                reranked_doc.metadata["original_score"] = doc.score
 
-            return result
+            reranked_docs.append(reranked_doc)
 
-        except Exception as e:
-            log_error(f"Error during reranking: {e}", config=self.config)
-            # Fallback: return original documents sorted by original score
-            return sorted(documents, key=lambda x: x.score, reverse=True)[:top_k]
+        # Filter by score threshold
+        filtered_docs = [doc for doc in reranked_docs if doc.score >= self.reranker_config.score_threshold]
+
+        # Sort by score (highest first)
+        filtered_docs.sort(key=lambda x: x.score, reverse=True)
+
+        # Return top_k results
+        result = filtered_docs[:top_k]
+
+        log_info(
+            f"Reranking complete: {len(result)} documents returned "
+            f"(filtered {len(reranked_docs) - len(filtered_docs)} below threshold {self.reranker_config.score_threshold})",
+            config=self.config,
+        )
+
+        if result:
+            log_debug(f"Top result score: {result[0].score:.4f}, Bottom result score: {result[-1].score:.4f}", self.config)
+
+        return result
 
     def rerank_search_results(
         self,
         query: str,
         search_results: list[dict[str, Any]],
-        top_k: Optional[int] = None,
+        top_k: int | None = None,
     ) -> list[dict[str, Any]]:
         """
         Rerank search results from the retrieval pipeline.
@@ -253,7 +234,7 @@ class RerankerManager:
         return info
 
 
-def create_reranker(config: Optional["OrionConfig"] = None) -> RerankerManager:
+def create_reranker(config: OrionConfig | None = None) -> RerankerManager:
     """
     Factory function to create a reranker manager.
 
@@ -269,8 +250,8 @@ def create_reranker(config: Optional["OrionConfig"] = None) -> RerankerManager:
 def rerank_documents(
     query: str,
     documents: list[Document],
-    config: Optional["OrionConfig"] = None,
-    top_k: Optional[int] = None,
+    config: OrionConfig | None = None,
+    top_k: int | None = None,
 ) -> list[Document]:
     """
     Convenience function to rerank documents.
@@ -291,8 +272,8 @@ def rerank_documents(
 def rerank_search_results(
     query: str,
     search_results: list[dict[str, Any]],
-    config: Optional["OrionConfig"] = None,
-    top_k: Optional[int] = None,
+    config: OrionConfig | None = None,
+    top_k: int | None = None,
 ) -> list[dict[str, Any]]:
     """
     Convenience function to rerank search results.
