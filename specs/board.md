@@ -8,8 +8,8 @@
 | 02-address-and-port | done | 01 | 2 | [below](#02-address-and-port) |
 | 03-chats-kept | done | 02 | 3 | [below](#03-chats-kept) |
 | 04-chats-apart | done | 03 | 4 | [below](#04-chats-apart) |
-| 05-stop | building | 04 | 5 | |
-| 06-documents | ready | 02 | 3 | |
+| 05-stop | done | 04 | 5 | [below](#05-stop) |
+| 06-documents | building | 02 | 3 | |
 | 07-ingestion-report | ready | 06 | 4 | |
 | 08-cleaner-text | ready | 07 | 5 | |
 | 09-nothing-found | ready | 05, 08 | 6 | |
@@ -62,3 +62,14 @@
 - **Real Ollama, two sockets at once:** both got the answer to their own question, and what is saved equals what was sent.
 - **The page as it is:** question, answer with source and title, also [after a reload](v2/evidence/04-reload.png). It logs "Unknown message type: started", which ticket 05 changes.
 - 212 tests pass.
+
+### 05-stop
+2026-12-29. The spike: [stop-spike.md](v2/evidence/stop-spike.md). Only closing the request's own client ends it from another thread.
+- **Stop with the real Ollama,** 5 times after 5 words: `done` with `stopped` after 18 to 33 ms, Ollama free for the next question after 0.26 to 0.37 s. 5 times before the first word, with a prompt of 1,400 tokens: `done` after 7 to 12 ms, Ollama free after 2.4 to 2.8 s, because it first reads the prompt to its end. The graphics card goes to 0 % both times. The saved text equals the words received, 10 of 10.
+- **No late words,** and everything else about the server: `test/api/test_stop.py`, 16 tests, with `test/unit/test_stop_ends_the_request.py` for the request itself. On `pre-v2` the two main ones fail: the server doesn't hear the stop, and refuses the next question. Each rule was taken out of the code once, and a test failed each time.
+- **Retry and Edit:** two exchanges, a third question stopped without a word, then Edit: the first two are unchanged. It fails with "the last two messages".
+- **Errors:** the model process killed while it wrote, and Ollama off: words and error, or only the error, [in the page](v2/evidence/05-error.png), also after a reload. The next prompt has the words, not the error.
+- **Voice:** with Ollama off and a sound file as the microphone, three spoken questions in a row are taken, each after an error.
+- **Deleting an answering chat:** no session, message or trace is left once the answer has ended. **Another socket** can stop it, and gets the same `done`.
+- **In the real page** (22 checks by script): [stopped, after a reload](v2/evidence/05-stopped-reload.png); [left and come back](v2/evidence/05-still-answering.png), then the answer by itself, and once Stop; the box is free 54 to 71 ms after Stop; [refused](v2/evidence/05-refused.png), with the question back in the box.
+- 230 tests pass. 85 type errors in the frontend before and after.

@@ -5,82 +5,11 @@ The model is faked: it says its words one by one, and waits before each until th
 
 import threading
 import time
-from contextlib import contextmanager
 
 import pytest
-
-from backend.dependencies import get_generator_dependency, get_session_manager_dependency
-from src.generation.generate import AnswerGenerator
-from src.generation.session_manager import SessionManager
+from chat_app import ask, new_chat, socket, state, until
 
 pytestmark = pytest.mark.unit
-
-
-class HeldModel:
-    """Each answer is "<the question> 1 2 3", word by word."""
-
-    def __init__(self):
-        self.go_on = threading.Semaphore(0)
-
-    def generate(self, messages, on_token=None, **_):
-        words = [messages[-1]["content"], " 1", " 2", " 3"]
-        for word in words:
-            assert self.go_on.acquire(timeout=10)
-            if on_token:
-                on_token(word)
-        return {"message": {"content": "".join(words)}}
-
-    def let_go(self, words=1000):
-        self.go_on.release(words)
-
-
-@pytest.fixture
-def model():
-    return HeldModel()
-
-
-@pytest.fixture
-def chats(client, model, test_config, tmp_path, monkeypatch):
-    """The real session manager behind the app, with a title for every chat, so that none is made."""
-    test_config.rag.generation.rag_trigger_mode = "never"
-    chats = SessionManager(persist_to_disk=True, storage_dir=tmp_path)
-    generator = AnswerGenerator(test_config)
-    generator.llm_client = model
-    client.app.dependency_overrides[get_session_manager_dependency] = lambda: chats
-    client.app.dependency_overrides[get_generator_dependency] = lambda: generator
-    # The socket's route fetches these itself
-    monkeypatch.setattr("backend.app.get_session_manager_dependency", lambda: chats)
-    monkeypatch.setattr("backend.app.get_generator_dependency", lambda _config: generator)
-    monkeypatch.setattr("backend.app.get_config_dependency", lambda: test_config)
-    yield chats
-    model.let_go()
-
-
-def new_chat(chats, title="a title") -> str:
-    return chats.create_session(metadata={"title": title})
-
-
-@contextmanager
-def socket(client, chat):
-    with client.websocket_connect(f"ws://localhost:8000/ws/chat/{chat}") as ws:
-        assert ws.receive_json()["type"] == "connected"
-        yield ws
-
-
-def ask(ws, question):
-    ws.send_json({"type": "message", "content": question})
-
-
-def until(ws, last: str) -> list[dict]:
-    events = []
-    while not events or events[-1]["type"] != last:
-        events.append(ws.receive_json())
-    return events
-
-
-def state(client, chat) -> tuple[bool, list[str]]:
-    body = client.get(f"/api/chat/sessions/{chat}").json()
-    return body["answering"], [m["content"] for m in body["messages"]]
 
 
 def wait_until_saved(client, chat, seconds=5):

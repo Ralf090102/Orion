@@ -166,7 +166,7 @@ class Message(BaseModel):
         description="Message role (user or assistant)",
         pattern="^(user|assistant)$",
     )
-    content: str = Field(..., min_length=1, description="Message content")
+    content: str = Field(..., description="Message content. Empty for an answer that failed before its first word")
     tokens: int = Field(default=0, description="Token count (estimated)")
     timestamp: str = Field(..., description="Message timestamp (ISO format)")
 
@@ -184,6 +184,8 @@ class Message(BaseModel):
         description="RAG source citations for this message, if any (empty for user messages "
         "or assistant messages that didn't use retrieval)",
     )
+    stopped: bool = Field(default=False, description="Whether the user stopped this answer")
+    error: str | None = Field(default=None, description="Why this answer failed. The content is what was written before")
 
     class Config:
         json_schema_extra = {

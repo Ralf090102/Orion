@@ -52,6 +52,7 @@
 		messagesAlternatives?: Message["id"][][];
 		loading?: boolean;
 		pending?: boolean;
+		stillAnswering?: boolean;
 		shared?: boolean;
 		currentModel: Model;
 		models: Model[];
@@ -69,6 +70,7 @@
 		messagesAlternatives = [],
 		loading = false,
 		pending = false,
+		stillAnswering = false,
 		shared = false,
 		currentModel,
 		models,
@@ -156,6 +158,8 @@
 		}
 	};
 
+	// Retry and Edit ask the last question again
+	let lastQuestion = $derived(messages.map((m) => m.from).lastIndexOf("user"));
 	let lastMessage = $derived(browser && (messages.at(-1) as Message));
 	// Scroll signal includes tool updates and thinking blocks to trigger scroll on all content changes
 	let scrollSignal = $derived.by(() => {
@@ -501,11 +505,15 @@
 							isAuthor={!shared}
 							readOnly={isReadOnly}
 							isLast={idx === messages.length - 1}
+							canRetry={idx >= lastQuestion}
 							bind:editMsdgId
 							onretry={(payload) => onretry?.(payload)}
 							onshowAlternateMsg={(payload) => onshowAlternateMsg?.(payload)}
 						/>
 					{/each}
+					{#if stillAnswering}
+						<p class="text-sm text-gray-500 dark:text-gray-400" role="status">Still answering…</p>
+					{/if}
 					{#if isReadOnly}
 						<ModelSwitch {models} {currentModel} />
 					{/if}

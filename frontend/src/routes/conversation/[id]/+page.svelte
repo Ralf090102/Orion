@@ -1,16 +1,12 @@
 <script lang="ts">
 	import ChatWindow from "$lib/components/chat/ChatWindow.svelte";
 	import { pendingMessage } from "$lib/stores/pendingMessage";
-	import { isAborted } from "$lib/stores/isAborted";
-	import { onMount, onDestroy } from "svelte";
+	import { onDestroy, untrack } from "svelte";
 	import { page } from "$app/state";
-	import { beforeNavigate, invalidateAll } from "$app/navigation";
-	import { base } from "$app/paths";
-	import { ERROR_MESSAGES, error } from "$lib/stores/errors";
+	import { error } from "$lib/stores/errors";
 	import { findCurrentModel } from "$lib/utils/models";
-	import type { Message } from "$lib/types/Message";
+	import type { Message, MessageFile } from "$lib/types/Message";
 	import file2base64 from "$lib/utils/file2base64";
-	import { useSettingsStore } from "$lib/stores/settings.js";
 	import { browser } from "$app/environment";
 	import "katex/dist/katex.min.css";
 	import { loading } from "$lib/stores/loading.js";
@@ -18,11 +14,7 @@
 	import titleUpdate from "$lib/stores/titleUpdate";
 	
 	// Voice mode imports
-	import { 
-		convoModeState, 
-		initConversationMode,
-		setStatus,
-	} from "$lib/stores/conversationMode.svelte";
+	import { convoModeState } from "$lib/stores/conversationMode.svelte";
 	import { 
 		getVoiceModeController,
 		stopVoiceModeController,
@@ -32,17 +24,30 @@
 	let { data = $bindable() } = $props();
 
 	import { BACKEND_URL, BACKEND_WS } from '$lib/utils/backendUrl';
-	const settings = useSettingsStore();
 	
-	let pending = $state(false);
-	let files: File[] = $state([]);
 	let messages = $state<Message[]>([]);
+	// The answer that is being written here. One at a time: the box is blocked meanwhile.
+	let current = $state<Message["id"] | null>(null);
+	// The chat answers a question from an earlier visit or another window
+	let stillAnswering = $state(false);
+	let answering = $derived(current !== null || stillAnswering);
+
+	// The question in the box
+	let draft = $state("");
+	let files: File[] = $state([]);
+
 	let conversations = $state(data.conversations);
 	let wsChat: WebSocketChat | null = null;
-	let messageUpdateTrigger = $state(0); // Force reactivity trigger
-	let hasPendingMessage = $state(false); // Track if we need to send pending message
-	let pendingMessageContent = $state<string>('');
-	let pendingMessageFiles = $state<File[]>([]);
+
+	let notTakenYet: Message["id"][] = []; // answers the server hasn't started, oldest first
+	let askedFiles: File[] = []; // of the last question
+	let questionsAsked = 0;
+	let nextLoad: ReturnType<typeof setTimeout> | undefined;
+	let loadWhenDone = false;
+	let retrying = false;
+
+	// A stopped answer without a word leaves no bubble
+	let shownMessages = $derived(messages.filter((m) => !m.stopped || m.content));
 	
 	// Voice mode controller
 	let voiceModeController: VoiceModeController | null = null;
@@ -69,18 +74,9 @@
 					console.log('[VoiceMode] Transcription received:', text);
 				},
 				onMessageSent: (userText) => {
-					// Add user message to UI
-					console.log('[VoiceMode] Adding user message to UI:', userText);
-					const userMessage = createMessage('user', userText);
-					messages = [...messages, userMessage];
-					
-					// Add empty assistant message that will be filled by WebSocket
-					const assistantMessage = createMessage('assistant', '');
-					messages = [...messages, assistantMessage];
-					
-					// Set loading state so ChatMessage can detect when it finishes
-					$loading = true;
-					pending = true;
+					// The controller sends it
+					askedFiles = [];
+					addQuestion(userText);
 				},
 				onError: (errorMsg) => {
 					console.error('[VoiceMode] Error:', errorMsg);
@@ -122,7 +118,7 @@
 	}
 
 	// Simple message structure for local use
-	function createMessage(from: 'user' | 'assistant', content: string, msgFiles?: any[]): Message {
+	function createMessage(from: 'user' | 'assistant', content: string, msgFiles?: MessageFile[]): Message {
 		return {
 			id: generateId(),
 			from,
@@ -135,259 +131,190 @@
 		} as Message;
 	}
 
-	// Fetch existing messages for this session
-	async function loadMessages() {
+	// Load the chat as the server has it. While it answers a question that wasn't asked here, ask again.
+	async function loadMessages(): Promise<void> {
+		clearTimeout(nextLoad);
+		if (current) {
+			loadWhenDone = true;
+			return;
+		}
+		const sessionId = page.params.id;
+		const askedBefore = questionsAsked;
 		try {
-			const response = await fetch(`${BACKEND_URL}/api/chat/sessions/${page.params.id}`);
+			const response = await fetch(`${BACKEND_URL}/api/chat/sessions/${sessionId}`);
 			if (!response.ok) {
 				throw new Error('Failed to load session');
 			}
+			const chat = await response.json();
 
-			const sessionData = await response.json();
+			if (page.params.id !== sessionId) return;
+			if (questionsAsked !== askedBefore) return loadMessages();
 
-			// Convert backend messages to frontend format. This is the path
-			// that actually runs on every load in practice -- the $effect
-			// below calls loadMessages() on mount AND on every session-id
-			// change (including a full reload), which runs after and
-			// overwrites whatever +page.ts's load() populated `data.messages`
-			// with. It was missing the `sources` mapping that load() already
-			// had, so citations rendered fine on the live first response
-			// (appended directly via the WebSocket's onSources callback,
-			// never touching this function) but were wiped out by this
-			// function on every subsequent load/reload.
-			messages = sessionData.messages?.map((msg: any) => ({
-				id: generateId(),
-				from: msg.role === 'user' ? 'user' : 'assistant',
-				content: msg.content,
-				createdAt: new Date(msg.timestamp),
-				updatedAt: new Date(msg.timestamp),
-				sources: msg.sources?.length ? msg.sources : undefined,
-			})) || [];
+			if (!stillAnswering || !chat.answering) {
+				messages = chat.messages.map((msg: any): Message => ({
+					id: generateId(),
+					from: msg.role === 'user' ? 'user' : 'assistant',
+					content: msg.content,
+					createdAt: new Date(msg.timestamp),
+					updatedAt: new Date(msg.timestamp),
+					sources: msg.sources?.length ? msg.sources : undefined,
+					stopped: msg.stopped,
+					error: msg.error ?? undefined,
+				}));
+			}
+			stillAnswering = chat.answering;
+			if (stillAnswering) {
+				nextLoad = setTimeout(loadMessages, 2000);
+			}
 		} catch (err) {
+			if (page.params.id !== sessionId) return;
 			console.error('Failed to load messages:', err);
 			$error = 'Failed to load conversation';
+			stillAnswering = false; // unknown. It is loaded again when the connection is back.
 		}
 	}
 
-	// Initialize WebSocket connection
-	function initializeWebSocket() {
-		const sessionId = page.params.id;
-		if (!sessionId) return;
-		
-		if (wsChat) {
-			wsChat.disconnect();
-		}
+	// ===== One answer =====
 
-		wsChat = new WebSocketChat({
+	/** Show a question and the empty bubble of its answer. */
+	function addQuestion(text: string): Message["id"] {
+		const answer = createMessage('assistant', '');
+		messages = [...messages, createMessage('user', text), answer];
+		current = answer.id;
+		notTakenYet.push(answer.id);
+		questionsAsked++;
+		return answer.id;
+	}
+
+	function change(id: Message["id"] | undefined, changes: Partial<Message>) {
+		messages = messages.map((m) => (m.id === id ? { ...m, ...changes, updatedAt: new Date() } : m));
+	}
+
+	/** Undefined for an answer that isn't shown here (any more): what belongs to it is ignored. */
+	function answerOf(requestId: string): Message | undefined {
+		return messages.find((m) => m.requestId === requestId);
+	}
+
+	/** The box is free again, however the answer ended. */
+	function endCurrent() {
+		const answer = messages.find((m) => m.id === current);
+		current = null;
+
+		if (voiceModeController) {
+			voiceModeController.onResponseComplete();
+			// It now waits until the answer has been read out. This one won't be.
+			if (!answer?.content.trim() || answer.stopped) {
+				voiceModeController.onTTSComplete();
+			}
+		}
+		if (loadWhenDone) {
+			loadWhenDone = false;
+			loadMessages();
+		}
+	}
+
+	/** The server didn't take the newest question: it goes back into the box. */
+	function giveBack() {
+		const id = notTakenYet.pop();
+		const index = messages.findIndex((m) => m.id === id);
+		if (index < 1) return;
+
+		draft = [messages[index - 1].content, draft].filter(Boolean).join('\n');
+		files = [...askedFiles, ...files];
+		messages = [...messages.slice(0, index - 1), ...messages.slice(index + 1)];
+		if (id === current) endCurrent();
+		loadMessages(); // it may be answering another window
+	}
+
+	// ===== The connection =====
+
+	function openChat(sessionId: string) {
+		wsChat?.disconnect();
+		clearTimeout(nextLoad);
+		messages = [];
+		files = [];
+		current = null;
+		stillAnswering = false;
+		notTakenYet = [];
+		loadWhenDone = false;
+
+		// From the home page, which made this chat for it
+		let firstQuestion = $pendingMessage;
+		$pendingMessage = undefined;
+
+		const loaded = loadMessages();
+		let connectedBefore = false;
+
+		const socket = new WebSocketChat({
 			sessionId,
 			backendUrl: BACKEND_WS,
-			onMessage: (content, done) => {
-				if (done) {
-					$loading = false;
-					pending = false;
-					
-					// Notify voice mode controller that response is complete
-					if (voiceModeController) {
-						voiceModeController.onResponseComplete();
-					}
+			onStarted: (requestId) => change(notTakenYet.shift(), { requestId }),
+			onMessage: (content, requestId) => {
+				const answer = answerOf(requestId);
+				if (answer) change(answer.id, { content: answer.content + content });
+			},
+			onSources: (sources, requestId) => change(answerOf(requestId)?.id, { sources }),
+			onDone: (requestId, stopped) => {
+				const answer = answerOf(requestId);
+				if (!answer) {
+					loadMessages(); // it was asked for elsewhere, and stopped here
 					return;
 				}
-
-				// Update the last assistant message with proper reactivity
-				const lastIndex = messages.length - 1;
-				const lastMsg = messages[lastIndex];
-				
-				if (lastMsg && lastMsg.from === 'assistant') {
-					// Force reactivity increment
-					messageUpdateTrigger++;
-					
-					// Create a completely new message object to trigger reactivity
-					const updatedMessage: Message = {
-						...lastMsg,
-						content: lastMsg.content + content,
-						updatedAt: new Date(),
-						// Force Svelte to detect this as a different object
-						_updateCount: messageUpdateTrigger
-					} as Message;
-					
-					// Create new array with updated message
-					messages = [
-						...messages.slice(0, lastIndex),
-						updatedMessage
-					];
-				} else {
-					console.warn('[WebSocket] No assistant message to update');
-				}
+				if (stopped) change(answer.id, { stopped });
+				if (answer.id === current) endCurrent();
 			},
-			onSources: (sources) => {
-				// Attach the RAG sources actually retrieved for this response to
-				// the last assistant message, same reactivity pattern as onMessage.
-				const lastIndex = messages.length - 1;
-				const lastMsg = messages[lastIndex];
-
-				if (lastMsg && lastMsg.from === 'assistant') {
-					messageUpdateTrigger++;
-
-					const updatedMessage: Message = {
-						...lastMsg,
-						sources,
-						_updateCount: messageUpdateTrigger
-					} as Message;
-
-					messages = [
-						...messages.slice(0, lastIndex),
-						updatedMessage
-					];
+			onError: (text, requestId) => {
+				console.error('[WebSocket] Error:', text);
+				const answer = requestId ? answerOf(requestId) : undefined;
+				if (answer) {
+					change(answer.id, { error: text });
+					if (answer.id === current) endCurrent();
+				} else {
+					$error = text;
+					giveBack();
 				}
 			},
 			onTitleGenerated: (title) => {
-				console.log('[WebSocket] Title generated:', title);
 				// Update sidebar via titleUpdate store
-				const convId = page.params.id;
-				if (convId) {
-					$titleUpdate = {
-						convId,
-						title: title
-					};
-				}
+				$titleUpdate = { convId: sessionId, title };
 			},
-			onError: (errorMsg) => {
-				console.error('[WebSocket] Error:', errorMsg);
-				$error = errorMsg;
-				$loading = false;
-				pending = false;
-			},
-			onConnect: () => {
-				console.log('[WebSocket] Connected to chat server');
-				
-				// Send pending message if exists and WebSocket is now ready
-				if (hasPendingMessage && pendingMessageContent) {
-					console.log('[WebSocket] Sending pending message after connection');
-					// Use setTimeout to ensure the connection is fully established
-					setTimeout(async () => {
-						files = pendingMessageFiles;
-						await writeMessage({ prompt: pendingMessageContent });
-						hasPendingMessage = false;
-						pendingMessageContent = '';
-						pendingMessageFiles = [];
-					}, 100);
+			onConnect: async () => {
+				if (connectedBefore) loadMessages();
+				connectedBefore = true;
+
+				await loaded;
+				if (firstQuestion && wsChat === socket) {
+					const { content, files: attached } = firstQuestion;
+					firstQuestion = undefined;
+					ask(content, attached ?? []);
 				}
 			},
 			onDisconnect: () => {
-				console.log('[WebSocket] Disconnected from chat server');
-			}
+				// The server goes on with what it has taken, and it is loaded when the connection is back
+				giveBack();
+				if (current) endCurrent();
+			},
 		});
-
-		wsChat.connect();
+		wsChat = socket;
+		socket.connect();
 	}
-
-	// Send a message through WebSocket
-	async function writeMessage({ prompt }: { prompt?: string }): Promise<void> {
-		if (!prompt || !wsChat) {
-			console.warn('[WriteMessage] Missing prompt or WebSocket not initialized');
-			return;
-		}
-
-		console.log('[WriteMessage] Sending message:', prompt);
-		console.log('[WriteMessage] WebSocket connected:', wsChat?.isConnected());
-
-		try {
-			$isAborted = false;
-			$loading = true;
-			pending = true;
-
-			// Convert files to base64 first
-			const base64Files = await Promise.all(
-				(files ?? []).map((file) =>
-					file2base64(file).then((value) => ({
-						type: "base64" as const,
-						value,
-						mime: file.type,
-						name: file.name,
-					}))
-				)
-			);
-
-			// Add user message with proper file structure for display
-			const userMessage = createMessage('user', prompt, base64Files.length > 0 ? base64Files : undefined);
-			messages = [...messages, userMessage];
-
-			// Add empty assistant message
-			const assistantMessage = createMessage('assistant', '');
-			messages = [...messages, assistantMessage];
-
-			// Deliberately no rag_mode override here. convoModeState.settings.disableRAG
-			// is voice-mode's own "Use RAG" toggle (it also maps to disable_rag,
-			// honored only inside handle_user_message's voice_mode branch) -- it
-			// isn't meant to affect regular text chat at all. For text chat, RAG
-			// on/off is governed globally by the server's RAG Trigger Mode
-			// (Settings -> RAG Pipeline -> rag_trigger_mode). As long as
-			// WebSocketChat.sendMessage() doesn't inject its own default here,
-			// the backend falls through to that config value.
-			wsChat.sendMessage(prompt, base64Files);
-			files = [];
-
-		} catch (err) {
-			console.error('[WriteMessage] Error:', err);
-			$error = (err as Error).message || ERROR_MESSAGES.default;
-			$loading = false;
-			pending = false;
-		}
-	}
-
-	async function stopGeneration() {
-		$isAborted = true;
-		$loading = false;
-		pending = false;
-		// Optionally send stop message to backend
-	}
-
-	function handleKeydown(event: KeyboardEvent) {
-		// Stop generation on ESC key when loading
-		if (event.key === "Escape" && $loading) {
-			event.preventDefault();
-			stopGeneration();
-		}
-	}
-
-	onMount(async () => {
-		// Store pending message info to send after WebSocket connects
-		if ($pendingMessage) {
-			hasPendingMessage = true;
-			pendingMessageContent = $pendingMessage.content;
-			pendingMessageFiles = $pendingMessage.files || [];
-			$pendingMessage = undefined;
-			console.log('[Mount] Stored pending message, will send after WebSocket connects');
-		}
-	});
 
 	// Reload messages and reconnect WebSocket when session ID changes
 	$effect(() => {
 		const sessionId = page.params.id;
-		if (!browser || !sessionId) return;
+		if (browser && sessionId) untrack(() => openChat(sessionId));
+	});
 
-		// Disconnect existing WebSocket before creating new one
-		if (wsChat) {
-			wsChat.disconnect();
-			wsChat = null;
-		}
-		
-		// Reset state
-		messages = [];
-		files = [];
-		$loading = false;
-		pending = false;
-
-		// Load messages and initialize WebSocket for new/current session
-		loadMessages();
-		initializeWebSocket();
+	// For the buttons outside this page
+	$effect(() => {
+		$loading = answering;
 	});
 
 	onDestroy(() => {
-		// Cleanup WebSocket
-		if (wsChat) {
-			wsChat.disconnect();
-		}
+		// Leaving doesn't stop an answer
+		clearTimeout(nextLoad);
+		wsChat?.disconnect();
+		$loading = false;
 		
 		// Cleanup voice mode controller
 		if (voiceModeController) {
@@ -397,40 +324,89 @@
 		stopVoiceModeController();
 	});
 
-	async function onMessage(content: string) {
-		await writeMessage({ prompt: content });
-	}
+	// ===== What the user does =====
 
-	async function onRetry(payload: { id: Message["id"]; content?: string }) {
+	async function ask(question: string, attached: File[]): Promise<void> {
+		if (!question || !wsChat || answering) return;
+		const socket = wsChat;
+		const id = addQuestion(question);
+		askedFiles = attached;
+
 		try {
-			// Find the last user message
-			const lastUserMessage = [...messages].reverse().find(msg => msg.from === 'user');
-			if (!lastUserMessage) {
-				console.warn('[Retry] No user message found');
+			const base64Files = await Promise.all(
+				attached.map(async (file) => ({
+					type: "base64" as const,
+					value: await file2base64(file),
+					mime: file.type,
+					name: file.name,
+				}))
+			);
+			if (wsChat !== socket) return; // left meanwhile
+			if (current !== id) {
+				giveBack(); // stopped before it was sent
 				return;
 			}
-			
-			const retryContent = payload.content || lastUserMessage.content;
-			
-			// Delete last 2 messages from database (user + assistant)
+			if (base64Files.length) {
+				change(messages[messages.findIndex((m) => m.id === id) - 1].id, { files: base64Files });
+			}
+			// No rag_mode here: the server's RAG Trigger Mode (Settings -> RAG Pipeline) decides for text
+			// chat. convoModeState.settings.disableRAG is voice mode's own toggle.
+			socket.sendMessage(question, base64Files);
+		} catch (err) {
+			console.error('[Ask] Error:', err);
+			$error = "The attached files can't be read";
+			giveBack();
+		}
+	}
+
+	function onMessage(content: string) {
+		const attached = files;
+		files = [];
+		ask(content, attached);
+	}
+
+	function stopGeneration() {
+		wsChat?.stop();
+		if (current) {
+			change(current, { stopped: true });
+			endCurrent();
+		}
+		stillAnswering = false; // what was written comes with the server's "done", or with the next load
+	}
+
+	function handleKeydown(event: KeyboardEvent) {
+		// Stop generation on ESC key when loading
+		if (event.key === "Escape" && answering) {
+			event.preventDefault();
+			stopGeneration();
+		}
+	}
+
+	/** Ask the last question again, or its edited text. It goes away with everything after it. */
+	async function onRetry(payload: { id: Message["id"]; content?: string }) {
+		const question = [...messages].reverse().find((m) => m.from === 'user');
+		if (!question || answering || retrying) return;
+		const attached = question.files?.length ? askedFiles : [];
+		const socket = wsChat;
+
+		retrying = true;
+		try {
 			const response = await fetch(
-				`${BACKEND_URL}/api/chat/sessions/${page.params.id}/messages/last?count=2`,
+				`${BACKEND_URL}/api/chat/sessions/${page.params.id}/messages/last`,
 				{ method: 'DELETE' }
 			);
-			
 			if (!response.ok) {
-				throw new Error('Failed to delete messages for retry');
+				throw new Error((await response.json()).detail);
 			}
-			
-			// Remove last 2 messages from UI
-			messages = messages.slice(0, -2);
-			
-			// Resend the message
-			await writeMessage({ prompt: retryContent });
-			
+			if (wsChat !== socket) return; // left meanwhile
+			await loadMessages();
+			await ask(payload.content || question.content, attached);
 		} catch (err) {
 			console.error('[Retry] Error:', err);
 			$error = 'Failed to retry message';
+			loadMessages();
+		} finally {
+			retrying = false;
 		}
 	}
 
@@ -438,21 +414,6 @@
 		// Alternate messages not supported in simple version
 		console.log('Alternate messages not supported yet');
 	}
-
-	beforeNavigate((navigation) => {
-		if (!page.params.id) return;
-
-		const navigatingAway =
-			navigation.to?.route.id !== page.route.id || navigation.to?.params?.id !== page.params.id;
-
-		if ($loading && navigatingAway) {
-			// Stop generation when navigating away
-			stopGeneration();
-		}
-
-		$isAborted = true;
-		$loading = false;
-	});
 
 	let title = $derived.by(() => {
 		const rawTitle = conversations.find((conv) => conv.id === page.params.id)?.title ?? '';
@@ -469,13 +430,15 @@
 </svelte:head>
 
 <ChatWindow
-	loading={$loading}
-	{pending}
-	{messages}
+	loading={answering}
+	pending={answering}
+	{stillAnswering}
+	messages={shownMessages}
 	messagesAlternatives={[]}
 	shared={false}
 	preprompt={data.preprompt}
 	bind:files
+	bind:draft
 	onmessage={onMessage}
 	onretry={onRetry}
 	onshowAlternateMsg={onShowAlternateMsg}

@@ -15,7 +15,7 @@ from typing import Any
 from fastapi import WebSocket, WebSocketDisconnect
 
 from backend.models.chat import WebSocketMessage
-from backend.running_answers import ChatIsAnsweringError, answering
+from backend.running_answers import ChatIsAnsweringError, answering, stop_answer
 from backend.streaming_queue import ThreadSafeEventQueue
 from src.generation.generate import AnswerGenerator, GenerationResult
 from src.generation.session_manager import SessionManager
@@ -266,23 +266,13 @@ Reply with ONLY the title, nothing else. No quotes, no explanations."""
         # See src/utilities/request_context.py.
         request_id = new_request_id()
         try:
-            with answering(self.session_id):
+            async with answering(self.session_id) as answer:
                 await self.send_message("started", request_id=request_id)
                 start_time = time.time()
                 rag_mode, question = await self._read_question(message, options or {})
-                result, words_sent = await self._generate(request_id, rag_mode=rag_mode, **question)
+                result = await self._generate(request_id, rag_mode=rag_mode, stop=answer.stop, **question)
 
             # The answer is saved, and the chat takes the next question, from here on.
-
-            # generate_chat_response() catches LLM failures (e.g. Ollama
-            # errors like "model requires more system memory") internally
-            # and returns a normal GenerationResult with a friendly
-            # result.answer describing what went wrong, rather than raising
-            # -- and since the failure happens before Ollama streams anything,
-            # no word was sent. Forward it now as a token so it renders like a
-            # normal (if apologetic) response.
-            if words_sent == 0 and result.metadata.get("llm_generation_failed") and result.answer:
-                await self.send_message("token", result.answer, request_id=request_id)
 
             # Send sources if available
             if question["include_sources"] and result.rag_triggered and result.sources:
@@ -300,6 +290,11 @@ Reply with ONLY the title, nothing else. No quotes, no explanations."""
                 ]
                 await self.send_message("sources", data={"sources": sources}, request_id=request_id)
 
+            if result.metadata.get("error"):
+                # Failures of the model are saved with the answer instead of raised
+                await self.send_error(result.metadata["error"], request_id=request_id)
+                return
+
             processing_time = time.time() - start_time
             await self.send_message(
                 "metadata",
@@ -313,18 +308,19 @@ Reply with ONLY the title, nothing else. No quotes, no explanations."""
                 },
                 request_id=request_id,
             )
-            await self.send_message(
-                "done",
-                data={"session_id": self.session_id, "processing_time": processing_time},
-                request_id=request_id,
-            )
+            stopped = result.metadata.get("stopped", False)
+            done = {"session_id": self.session_id, "processing_time": processing_time, "stopped": stopped}
+            await self.send_message("done", data=done, request_id=request_id)
+            if answer.stopped_by not in (None, self):
+                await answer.stopped_by.send_message("done", data=done, request_id=request_id)
             logger.info(
                 f"WebSocket message processed: {len(result.answer)} chars, "
                 f"RAG={result.rag_triggered}, {processing_time:.3f}s"
             )
 
             # Beside the loop: a slow title doesn't hold up the next question
-            self._start(self._maybe_generate_title(message))
+            if not stopped:
+                self._start(self._maybe_generate_title(message))
 
         except ChatIsAnsweringError as e:
             await self.send_error(str(e), code=409)
@@ -368,7 +364,7 @@ Reply with ONLY the title, nothing else. No quotes, no explanations."""
         )
         return rag_mode, question
 
-    async def _generate(self, request_id: str, **question) -> tuple[GenerationResult, int]:
+    async def _generate(self, request_id: str, **question) -> GenerationResult:
         """
         Generate the answer in a worker thread and send its words in order.
 
@@ -393,11 +389,9 @@ Reply with ONLY the title, nothing else. No quotes, no explanations."""
                 words.close()
 
         answer = asyncio.create_task(generate())
-        sent = 0
         while (word := await words.get()) is not None:
             await self.send_message("token", word, request_id=request_id)
-            sent += 1
-        return await answer, sent
+        return await answer
 
     async def handle_ping(self):
         """Handle ping message (keepalive)."""
@@ -428,6 +422,10 @@ Reply with ONLY the title, nothing else. No quotes, no explanations."""
                             continue
 
                         self._start(self.handle_user_message(content, options))
+                        await asyncio.sleep(0)  # it takes the chat now, so that a stop right behind it finds it
+
+                    elif message_type == "stop":
+                        stop_answer(self.session_id, stopped_by=self)
 
                     elif message_type == "ping":
                         await self.handle_ping()
@@ -482,6 +480,7 @@ async def chat_websocket_endpoint(
                 "temperature": 0.7
             }
         }
+        {"type": "stop"}              # ends the chat's answer, whichever socket asked for it
 
     Message format (server → client):
         {
@@ -491,7 +490,9 @@ async def chat_websocket_endpoint(
             "request_id": "..."       # the answer it belongs to; the title and a refusal (409) have none
         }
 
-    An answer goes on, and is saved, when the socket closes. A chat takes one question at a time.
+    An answer goes on, and is saved, when the socket closes. A chat takes one question at a time, and
+    is free as soon as its answer is stopped. "done" has data.stopped, and also goes to the socket
+    that stopped the answer. Nothing follows "error".
     """
     handler = ChatWebSocketHandler(
         websocket=websocket,

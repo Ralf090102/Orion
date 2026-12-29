@@ -374,66 +374,44 @@ class SessionManager:
         return self.get_session(session_id, reload_from_db=True)
 
     @_one_at_a_time
-    def delete_last_messages(self, session_id: str, count: int = 2) -> bool:
+    def delete_last_question(self, session_id: str) -> bool:
         """
-        Delete the last N messages from a session (for retry functionality).
+        Delete the last question and everything after it (for Retry and Edit). A stopped answer may
+        have left the question without a reply.
 
         Args:
             session_id: Session identifier
-            count: Number of messages to delete from the end (default 2 for user+assistant pair)
 
         Returns:
-            True if deleted, False if session not found or not enough messages
+            True if deleted, False if there is no session or no question
+
+        Raises:
+            sqlite3.Error: If the database refuses. The chat is unchanged then.
         """
         session = self.get_session(session_id)
-        if not session:
-            logger.warning(f"Session not found: {session_id}")
+        messages = session.messages if session else []
+        questions = [i for i, message in enumerate(messages) if message["role"] == "user"]
+        if not questions:
             return False
 
-        if len(session.messages) < count:
-            logger.warning(f"Not enough messages to delete (have {len(session.messages)}, need {count})")
-            return False
+        removed = messages[questions[-1] :]
+        now = datetime.now().isoformat()
+        if self.persist_to_disk:
+            with self._connect() as conn:
+                # Their sources go with them (ON DELETE CASCADE)
+                conn.executemany("DELETE FROM messages WHERE id = ?", [(message["id"],) for message in removed])
+                conn.execute(
+                    """
+                    UPDATE sessions
+                    SET message_count = (SELECT count(*) FROM messages WHERE session_id = :chat), updated_at = :now
+                    WHERE session_id = :chat
+                    """,
+                    {"chat": session_id, "now": now},
+                )
+        del messages[questions[-1] :]
+        session.updated_at = now
 
-        # Get the message IDs to delete
-        messages_to_delete = session.messages[-count:]
-        message_ids = [msg.get("id") for msg in messages_to_delete if msg.get("id")]
-
-        # Delete from database first
-        if self.persist_to_disk and message_ids:
-            try:
-                with self._connect() as conn:
-                    cursor = conn.cursor()
-
-                    # Delete messages and their sources
-                    placeholders = ",".join(["?"] * len(message_ids))
-                    cursor.execute(f"DELETE FROM messages WHERE id IN ({placeholders})", message_ids)
-                    cursor.execute(f"DELETE FROM message_sources WHERE message_id IN ({placeholders})", message_ids)
-
-                    # Update session metadata
-                    cursor.execute(
-                        """
-                        UPDATE sessions
-                        SET message_count = message_count - ?,
-                            updated_at = ?
-                        WHERE session_id = ?
-                        """,
-                        (count, datetime.now().isoformat(), session_id),
-                    )
-
-                logger.info(f"Deleted {count} messages from session {session_id} in database")
-            except Exception as e:
-                logger.error(f"Failed to delete messages from database: {e}")
-                return False
-
-        # Update in-memory session
-        session.messages = session.messages[:-count]
-        session.message_count = len(session.messages)
-        session.updated_at = datetime.now()
-
-        # Invalidate cache to force reload on next access
-        self.invalidate_cache(session_id)
-
-        logger.info(f"Deleted last {count} messages from session {session_id}")
+        logger.info(f"Deleted the last question and {len(removed) - 1} message(s) after it from session {session_id}")
         return True
 
     @_one_at_a_time
@@ -584,7 +562,7 @@ class SessionManager:
         gate -- an in-memory-only session has nowhere durable to put this
         either. Failures are logged and swallowed rather than raised: a
         trace write failing should never take down the chat response it
-        describes.
+        describes. Nothing is saved for a chat that was deleted meanwhile.
         """
         if not self.persist_to_disk:
             return
@@ -594,14 +572,15 @@ class SessionManager:
                 conn.execute(
                     """
                     INSERT OR REPLACE INTO query_traces (request_id, session_id, created_at, trace_json)
-                    VALUES (?, ?, ?, ?)
+                    SELECT :request, :chat, :now, :trace
+                    WHERE :chat IS NULL OR EXISTS (SELECT 1 FROM sessions WHERE session_id = :chat)
                     """,
-                    (
-                        trace.request_id,
-                        trace.session_id,
-                        datetime.now().isoformat(),
-                        json.dumps(trace.to_json_dict()),
-                    ),
+                    {
+                        "request": trace.request_id,
+                        "chat": trace.session_id,
+                        "now": datetime.now().isoformat(),
+                        "trace": json.dumps(trace.to_json_dict()),
+                    },
                 )
             logger.debug(f"Saved query trace {trace.request_id}")
         except Exception as e:
@@ -610,7 +589,7 @@ class SessionManager:
     @_one_at_a_time
     def get_messages(self, session_id: str) -> list[ConversationMessage]:
         """
-        Get conversation messages for a session.
+        Get conversation messages for a session, without answers that failed before their first word.
 
         Args:
             session_id: Session identifier
@@ -625,6 +604,7 @@ class SessionManager:
         return [
             ConversationMessage(role=msg["role"], content=msg["content"], tokens=msg.get("tokens", 0))
             for msg in session.messages
+            if msg["content"]
         ]
 
     @_one_at_a_time

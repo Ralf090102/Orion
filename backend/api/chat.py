@@ -31,7 +31,14 @@ from backend.models.chat import (
     SessionResponse,
     UpdateSessionRequest,
 )
-from backend.running_answers import ChatIsAnsweringError, answering, is_answering
+from backend.running_answers import (
+    ChatIsAnsweringError,
+    answering,
+    is_answering,
+    stop_all_answers,
+    stop_answer,
+    until_free,
+)
 from src.generation.generate import AnswerGenerator
 from src.generation.session_manager import SessionExistsError, SessionManager
 from src.utilities.config import OrionConfig
@@ -212,6 +219,8 @@ async def get_session(
                 tokens=msg.get("tokens", 0),
                 timestamp=msg.get("timestamp", ""),
                 sources=msg.get("sources") or [],
+                stopped=bool(msg.get("metadata", {}).get("stopped")),
+                error=msg.get("metadata", {}).get("error"),
             )
             for msg in session.messages
         ]
@@ -264,6 +273,7 @@ async def delete_session(
     """
     try:
         logger.info(f"Deleting session: {session_id}")
+        stop_answer(session_id)
 
         if not session_manager.delete_session(session_id):
             raise HTTPException(
@@ -289,58 +299,55 @@ async def delete_session(
 
 @router.delete(
     "/api/chat/sessions/{session_id}/messages/last",
-    summary="Delete last messages",
-    description="Delete the last N messages from a session (for retry functionality)",
+    summary="Delete the last question",
+    description="Delete the last question of a session and everything after it (for retry and edit)",
     tags=["Chat"],
 )
-async def delete_last_messages(
+async def delete_last_question(
     session_id: str,
-    count: int = 2,
     session_manager: SessionManager = Depends(get_session_manager_dependency),
 ):
     """
-    Delete the last N messages from a session.
-
-    Typically used for retry functionality to delete the previous user+assistant exchange.
+    Delete the last question of a session and everything after it.
 
     Args:
         session_id: Session identifier
-        count: Number of messages to delete (default 2 for user+assistant pair)
         session_manager: Session manager instance (injected)
 
     Returns:
         Success response
 
     Raises:
-        HTTPException: If session not found or deletion fails
+        HTTPException: 404 without the session, 400 without a question, 409 while the chat is answering
     """
     try:
-        logger.info(f"Deleting last {count} messages from session: {session_id}")
-
-        # Delete messages
-        success = session_manager.delete_last_messages(session_id, count)
-
-        if not success:
+        if not session_manager.get_session(session_id):
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Session not found: {session_id}",
+            )
+        await until_free(session_id)
+        if not session_manager.delete_last_question(session_id):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Failed to delete messages (session not found or insufficient messages)",
+                detail="This chat has no question",
             )
-
-        logger.info(f"Deleted last {count} messages from session: {session_id}")
 
         return {
             "status": "success",
-            "message": f"Deleted last {count} messages",
+            "message": "Deleted the last question",
             "session_id": session_id,
         }
 
     except HTTPException:
         raise
+    except ChatIsAnsweringError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
     except Exception as e:
-        logger.error(f"Failed to delete messages: {e}", exc_info=True)
+        logger.error(f"Failed to delete the last question: {e}", exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to delete messages: {str(e)}",
+            detail=f"Failed to delete the last question: {str(e)}",
         )
 
 
@@ -437,6 +444,7 @@ async def delete_all_sessions(
     """
     try:
         logger.warning("Deleting ALL chat sessions")
+        stop_all_answers()
 
         count = session_manager.delete_all_sessions()
 
@@ -521,7 +529,7 @@ async def send_message(
             generation_kwargs["temperature"] = request.temperature
 
         # In a worker thread, like the socket's answers, so that other requests don't wait for it
-        with answering(session_id):
+        async with answering(session_id) as answer:
             result = await asyncio.to_thread(
                 generator.generate_chat_response,
                 message=message,
@@ -530,8 +538,11 @@ async def send_message(
                 rag_mode=rag_mode,
                 include_sources=include_sources,
                 request_id=request_id,
+                stop=answer.stop,
                 **generation_kwargs,
             )
+        if result.metadata.get("error"):
+            raise RuntimeError(result.metadata["error"])
 
         processing_time = time.time() - start_time
 
@@ -560,6 +571,7 @@ async def send_message(
             "query_type": getattr(result, "query_type", "conversational"),
             "model": config.rag.llm.model,
             "rag_mode": rag_mode,
+            "stopped": result.metadata.get("stopped", False),
         }
 
         logger.info(

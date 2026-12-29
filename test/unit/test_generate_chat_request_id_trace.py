@@ -142,7 +142,7 @@ class TestPromptBuildingFailureIsPersisted:
         )
 
         assert result.metadata["request_id"] == "req-fail"
-        assert result.metadata["prompt_building_failed"] is True
+        assert result.metadata["error"] == "boom"
 
         roles = [call.kwargs.get("role") for call in session_manager.add_message.call_args_list]
         assert roles == ["user", "assistant"]
@@ -177,7 +177,7 @@ class TestLlmGenerationFailureTraceIsAccurate:
             request_id="req-llm-fail",
         )
 
-        assert result.metadata["llm_generation_failed"] is True
+        assert result.metadata["error"] == "Failed to connect to Ollama"
 
         (trace,), _ = session_manager.save_query_trace.call_args
         assert trace.rag_retrieval_triggered is True

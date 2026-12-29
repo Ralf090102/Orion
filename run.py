@@ -967,7 +967,7 @@ def chat(
 
             # Save to session
             session_manager.add_message(session_id, "user", message)
-            session_manager.add_message(session_id, "assistant", result.answer)
+            session_manager.add_message(session_id, "assistant", result.answer, metadata=result.metadata)
 
             # Display response
             answer_style = "green" if result.metadata.get("rag_retrieval_triggered") else "white"
@@ -975,6 +975,8 @@ def chat(
 
             console.print(f"[bold cyan]Orion:[/bold cyan] {rag_indicator}", end="")
             console.print(result.answer, style=answer_style)
+            if result.metadata.get("error"):
+                console.print(f"❌ {result.metadata['error']}", style="red")
             console.print()
 
             # Show sources if requested and RAG was used

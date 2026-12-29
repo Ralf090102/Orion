@@ -66,3 +66,7 @@ The numbers R1 to R16 in the tickets are the rows of that review.
 - 2026-12-29, 04: `SessionManager` has a lock. A title that is saved while the next question is being written made that question vanish from the chat's memory, in every try.
 - 2026-12-29, 04: "Max history" from the settings now counts in the app's chats too: the last 10 questions and answers. Until now only the command line followed it, and the app cut by length alone.
 - 2026-12-29, 11: an ingest during the warm-up failed with "Cannot copy out of meta tensor", and the API ended a moment later. Two threads loaded the same model at once. Added to the ticket's checks.
+- 2026-12-29, 05: before the first word Ollama can't be stopped at once: it reads the prompt to its end first, 2.4 to 2.8 s here. The ticket allows for this case.
+- 2026-12-29, 05: three files outside its list. `run.py` prints the error of an answer, since it is no longer in the text. `backend/running_answers.py` from ticket 04 holds the stop. `pyproject.toml` ends a test run that hangs for 60 seconds.
+- 2026-12-29, 05: Retry and Edit are only offered at the last question. At an older one they replaced the newest exchange by the old question.
+- 2026-12-29, 05: Retry sends the attached files again. Until now it lost them without a word.

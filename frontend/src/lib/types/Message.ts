@@ -35,6 +35,13 @@ export type Message = Partial<Timestamps> & {
 	files?: MessageFile[];
 	interrupted?: boolean;
 
+	// The answer this is on the server, once it has started. Only for answers of this visit.
+	requestId?: string;
+	// The user stopped this answer. The content is what was written before.
+	stopped?: boolean;
+	// Why this answer failed. The content is what was written before.
+	error?: string;
+
 	// Router metadata when using llm-router
 	routerMetadata?: {
 		route: string;

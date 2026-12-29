@@ -7,12 +7,16 @@ import type { ChatSource } from "$lib/types/Message";
 
 export interface WebSocketChatOptions {
 	sessionId: string;
-	onMessage: (content: string, done: boolean) => void;
-	onError?: (error: string) => void;
+	// Each belongs to the answer with this request id. The questions of a socket start in the order they were sent.
+	onStarted?: (requestId: string) => void;
+	onMessage: (content: string, requestId: string) => void;
+	onSources?: (sources: ChatSource[], requestId: string) => void;
+	onDone?: (requestId: string, stopped: boolean) => void;
+	// Without a request id, the server didn't take the question
+	onError?: (error: string, requestId?: string) => void;
 	onConnect?: () => void;
 	onDisconnect?: () => void;
 	onTitleGenerated?: (title: string) => void;
-	onSources?: (sources: ChatSource[]) => void;
 	backendUrl?: string;
 }
 
@@ -51,13 +55,15 @@ export class WebSocketChat {
 					// Handle different message types from backend
 					if (data.type === 'token') {
 						// Streaming content token by token
-						this.options.onMessage(data.content || '', false);
+						this.options.onMessage(data.content || '', data.request_id);
+					} else if (data.type === 'started') {
+						this.options.onStarted?.(data.request_id);
 					} else if (data.type === 'done') {
-						// Generation complete
-						this.options.onMessage('', true);
+						// Generation complete, or stopped
+						this.options.onDone?.(data.request_id, data.data?.stopped === true);
 					} else if (data.type === 'error') {
-						// Error from backend
-						this.options.onError?.(data.content || data.data?.message || 'Unknown error');
+						// Error from backend. No "done" follows it.
+						this.options.onError?.(data.content || 'Unknown error', data.request_id ?? undefined);
 					} else if (data.type === 'connected') {
 						// Connection acknowledged
 						console.log('[WebSocket] Connected to server');
@@ -65,7 +71,7 @@ export class WebSocketChat {
 						// RAG sources actually retrieved for this response
 						const sources = data.data?.sources;
 						if (Array.isArray(sources)) {
-							this.options.onSources?.(sources);
+							this.options.onSources?.(sources, data.request_id);
 						}
 					} else if (data.type === 'metadata') {
 						// Metadata received (processing time, RAG status, etc.)
@@ -97,7 +103,7 @@ export class WebSocketChat {
 				if (this.shouldReconnect && this.reconnectAttempts < this.maxReconnectAttempts) {
 					this.reconnectAttempts++;
 					console.log(`Reconnecting in ${this.reconnectDelay}ms (attempt ${this.reconnectAttempts})`);
-					setTimeout(() => this.connect(), this.reconnectDelay);
+					setTimeout(() => this.shouldReconnect && this.connect(), this.reconnectDelay);
 					this.reconnectDelay *= 2; // Exponential backoff
 				}
 			};
@@ -154,12 +160,21 @@ export class WebSocketChat {
 		}
 	}
 
+	/** End the answer of this chat, whoever asked for it. */
+	stop() {
+		if (this.isConnected()) {
+			this.ws?.send(JSON.stringify({ type: 'stop' }));
+		}
+	}
+
 	disconnect() {
 		// Prevent any reconnection attempts
 		this.shouldReconnect = false;
 		this.reconnectAttempts = this.maxReconnectAttempts;
 		
 		if (this.ws) {
+			// The page may show another chat already when the socket reports its end
+			this.ws.onmessage = this.ws.onerror = this.ws.onclose = null;
 			this.ws.close();
 			this.ws = null;
 		}

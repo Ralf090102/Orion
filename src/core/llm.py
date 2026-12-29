@@ -2,11 +2,15 @@
 Handles interaction with Ollama LLM models.
 """
 
+import ssl
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from functools import cache
 from threading import Lock
 from typing import TYPE_CHECKING, Optional
 
+import httpx
 import ollama
 
 from src.utilities.utils import ensure_config, log_debug, log_error, log_info, log_warning
@@ -273,6 +277,49 @@ def generate_response(
         return "[Error: Failed to generate response]"
 
 
+class AnswerStoppedError(Exception):
+    """The answer was stopped before it was complete."""
+
+
+class Stop:
+    """Lets one thread end the answer that another thread is waiting for."""
+
+    def __init__(self) -> None:
+        self.requested = False
+        self._client: ollama.Client | None = None
+        self._lock = Lock()
+
+    def request(self) -> None:
+        """End the answer, now or as soon as it asks Ollama. Calling this twice is fine."""
+        with self._lock:
+            self.requested = True
+            if self._client:
+                # The only way that works from another thread, also before the first word: see
+                # specs/v2/evidence/stop-spike.md. The library has no public close().
+                self._client._client.close()
+
+    @contextmanager
+    def client(self) -> Iterator[ollama.Client]:
+        """A client for one request, which request() closes."""
+        client = ollama.Client(verify=_tls_context())
+        with self._lock:
+            if self.requested:
+                raise AnswerStoppedError()
+            self._client = client
+        try:
+            yield client
+        finally:
+            with self._lock:
+                self._client = None
+                client._client.close()
+
+
+@cache
+def _tls_context() -> ssl.SSLContext:
+    """Every new client would spend 0.2 seconds on one of its own."""
+    return httpx.create_ssl_context()
+
+
 class OllamaClient:
     """
     Client wrapper for Ollama LLM interactions.
@@ -300,6 +347,7 @@ class OllamaClient:
         max_tokens: int | None = None,
         stream: bool = False,
         on_token: Callable[[str], None] | None = None,
+        stop: Stop | None = None,
     ) -> dict:
         """
         Generate a response using the Ollama API.
@@ -312,13 +360,16 @@ class OllamaClient:
             max_tokens: Maximum tokens to generate
             stream: Whether to stream the response
             on_token: Optional callback function for streaming tokens
+            stop: Ends the request from another thread
 
         Returns:
             Dict with 'message' key containing response with 'content' key
 
         Raises:
+            AnswerStoppedError: If it was stopped. No word is passed on after that.
             Exception: If generation fails
         """
+        stop = stop or Stop()
         try:
             # Prepare options
             options = {
@@ -332,29 +383,29 @@ class OllamaClient:
             if self.timeout:
                 options["timeout"] = self.timeout
 
-            # Call Ollama API with streaming if requested
-            response = ollama.chat(
-                model=model,
-                messages=messages,
-                options=options,
-                stream=stream,
-            )
-
-            # Handle streaming response
-            if stream and on_token:
-                full_content = ""
-                for chunk in response:
-                    if "message" in chunk and "content" in chunk["message"]:
+            with stop.client() as client:
+                response = client.chat(model=model, messages=messages, options=options, stream=stream)
+                if stream:
+                    full_content = ""
+                    for chunk in response:
+                        if stop.requested:
+                            break
                         token = chunk["message"]["content"]
                         full_content += token
-                        on_token(token)
+                        if on_token:
+                            on_token(token)
+                    # Same format as without streaming
+                    response = {"message": {"content": full_content}}
 
-                # Return final response in same format as non-streaming
-                return {"message": {"content": full_content}}
-
+            if stop.requested:
+                raise AnswerStoppedError()
             return response
 
-        except ollama.ResponseError as e:
-            raise Exception(f"Ollama API error: {e}")
+        except AnswerStoppedError:
+            raise
         except Exception as e:
+            if stop.requested:  # the closed connection
+                raise AnswerStoppedError() from e
+            if isinstance(e, ollama.ResponseError):
+                raise Exception(f"Ollama API error: {e}")
             raise Exception(f"LLM generation failed: {e}")

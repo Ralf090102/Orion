@@ -58,6 +58,7 @@ class TestQueryTraceSurvivesDbReload:
 
     def test_saving_the_same_request_id_twice_replaces_not_duplicates(self, tmp_path):
         sm = SessionManager(persist_to_disk=True, storage_dir=tmp_path)
+        sm.create_session("s1")
         sm.save_query_trace(QueryTrace(request_id="req-dup", session_id="s1", query_text="first"))
         sm.save_query_trace(QueryTrace(request_id="req-dup", session_id="s1", query_text="second"))
 

@@ -3,7 +3,7 @@ import time
 from dataclasses import asdict, dataclass
 from typing import Any
 
-from src.core.llm import OllamaClient
+from src.core.llm import AnswerStoppedError, OllamaClient, Stop
 from src.generation.context_preparer import ContextPreparer, PreparedContext
 from src.generation.prompt_builder import ConversationMessage, PromptBuilder
 from src.generation.query_classifier import QueryClassifier
@@ -269,6 +269,7 @@ class AnswerGenerator:
         voice_mode: bool = False,
         request_id: str | None = None,
         history: list[ConversationMessage] | None = None,
+        stop: Stop | None = None,
     ) -> GenerationResult:
         """
         Generate a conversational chat response.
@@ -295,9 +296,11 @@ class AnswerGenerator:
                 (see SessionManager.add_message's message_id param) and as
                 the key of the QueryTrace this call assembles and persists.
             history: The conversation so far, for callers without a session
+            stop: Ends the answer from another thread
 
         Returns:
-            GenerationResult with answer and optional sources
+            GenerationResult with answer and optional sources. If the answer was stopped or failed,
+            it holds what was written until then, and the metadata has "stopped" or "error".
         """
         logger.info(f"Generating chat response for message: {message[:100]}..." + (" [voice_mode]" if voice_mode else ""))
         request_id = request_id or new_request_id()
@@ -305,6 +308,7 @@ class AnswerGenerator:
         trace = QueryTrace(request_id=request_id, session_id=session_id, query_text=message)
         overall_start = time.time()
         timing = TimingBreakdown()
+        stop = stop or Stop()
 
         # The question is saved at once, so that it isn't lost with a failed or cut-off answer
         if session_manager and session_id:
@@ -318,7 +322,7 @@ class AnswerGenerator:
 
         # Determine if RAG retrieval is needed
         rag_mode = rag_mode or self.generation_config.rag_trigger_mode
-        should_retrieve = self.prompt_builder.should_retrieve_rag(message, rag_mode)
+        should_retrieve = not stop.requested and self.prompt_builder.should_retrieve_rag(message, rag_mode)
         logger.debug(f"RAG retrieval needed: {should_retrieve} (mode={rag_mode})")
 
         prepared_contexts = []
@@ -385,155 +389,60 @@ class AnswerGenerator:
                 trace.rag_retrieval_error = rag_retrieval_error
                 # Continue without RAG context
 
-        # Build chat prompt (with or without RAG context)
+        # Build the prompt (with or without RAG context) and ask the LLM
+        written: list[str] = []
+        ending: dict[str, Any] = {}  # why the answer isn't complete
+        prompt_tokens = 0
+
+        def write(word: str) -> None:
+            written.append(word)
+            if on_token:
+                on_token(word)
+
         try:
-            prompt_start = time.time()
+            step_start = time.time()
             prompt_components = self.prompt_builder.build_chat_prompt(
                 query=message,
                 contexts=prepared_contexts if prepared_contexts else None,
                 history=history,
                 voice_mode=voice_mode,
             )
-            timing.prompt_building_time = time.time() - prompt_start
-        except Exception as e:
-            logger.error(f"Chat prompt building failed: {e}")
-            timing.total_time = time.time() - overall_start
-            error_answer = f"I encountered an error while preparing the response: {str(e)}"
-
-            # Mirrors the LLM-generation-failure branch below: an early
-            # return here used to skip message/trace persistence entirely,
-            # so a prompt-building failure (e.g. a template or context-
-            # length error) left no record anywhere -- not the user's
-            # message, not even that anything was attempted. See that
-            # branch's comment for the full history of this bug class.
-            if session_manager and session_id:
-                session_manager.add_message(
-                    session_id=session_id,
-                    role="assistant",
-                    content=error_answer,
-                    tokens=len(error_answer) // 4,
-                    model=self.config.rag.llm.model,
-                    rag_triggered=False,
-                    processing_time_ms=int(timing.total_time * 1000),
-                    metadata={"error": str(e), "prompt_building_failed": True, "request_id": request_id},
-                    message_id=request_id,
-                )
-                logger.debug(f"Stored the failed answer in session {session_id}")
-
-                # Retrieval (if it ran) already succeeded by this point -- the
-                # trace still has real retrieval/context data worth
-                # persisting for diagnosis, same reasoning as the
-                # LLM-failure branch below. rag_retrieval_triggered must be
-                # set explicitly here too (not just on the success path) --
-                # found live: without it, a real successful retrieval
-                # followed by a downstream failure still showed
-                # rag_retrieval_triggered=false in the persisted trace,
-                # despite retrieved/fused/reranked/mmr/context_chunks all
-                # being genuinely populated.
-                trace.rag_retrieval_triggered = should_retrieve
-                trace.model = self.config.rag.llm.model
-                trace.timing = asdict(timing)
-                session_manager.save_query_trace(trace)
-
-            return GenerationResult(
-                answer=error_answer,
-                sources=[],
-                query_type=classification.query_type,
-                mode="chat",
-                metadata={"error": str(e), "prompt_building_failed": True, "request_id": request_id},
-                rag_triggered=False,
-                timing=timing,
-            )
-
-        # Convert to Ollama message format
-        messages = prompt_components.to_messages()
-
-        # Generate answer using LLM
-        logger.debug("Calling LLM for chat generation" + (" [voice_mode: brief response]" if voice_mode else ""))
-        try:
-            llm_start = time.time()
-
-            # Use temperature override if provided
-            llm_temperature = temperature if temperature is not None else self.config.rag.llm.temperature
+            prompt_tokens = prompt_components.total_tokens
+            timing.prompt_building_time = time.time() - step_start
 
             # In voice mode, limit max_tokens for faster, more concise responses
-            if voice_mode:
-                llm_max_tokens = self.config.conversation_mode.brief_response_max_tokens
-                logger.debug(f"Voice mode: limiting max_tokens to {llm_max_tokens}")
-            else:
-                llm_max_tokens = self.config.rag.llm.max_tokens
-
-            response = self.llm_client.generate(
-                messages=messages,
-                model=self.config.rag.llm.model,
-                temperature=llm_temperature,
-                top_p=self.config.rag.llm.top_p,
-                max_tokens=llm_max_tokens,
-                stream=stream,
-                on_token=on_token,
-            )
-            timing.llm_generation_time = time.time() - llm_start
-        except Exception as e:
-            logger.error(f"LLM generation failed: {e}")
-            timing.llm_generation_time = time.time() - llm_start
-            timing.total_time = time.time() - overall_start
-            error_answer = f"I encountered an error while generating the response: {str(e)}"
-
-            # This early return used to skip the "store messages in session"
-            # block entirely (it only runs after this try/except, on the
-            # success path below) -- so a failed generation (e.g. a real
-            # Ollama error like "model requires more system memory") left
-            # *no trace at all* in the session: not the user's message, not
-            # even an error note. Reopening the conversation later showed it
-            # as if nothing had ever been sent. Persist both sides here too,
-            # mirroring the success path, so the history is honest about
-            # what was actually asked and that it failed.
-            if session_manager and session_id:
-                session_manager.add_message(
-                    session_id=session_id,
-                    role="assistant",
-                    content=error_answer,
-                    tokens=len(error_answer) // 4,
-                    model=self.config.rag.llm.model,
-                    rag_triggered=False,
-                    processing_time_ms=int(timing.total_time * 1000),
-                    metadata={"error": str(e), "llm_generation_failed": True, "request_id": request_id},
-                    message_id=request_id,
+            llm = self.config.rag.llm
+            max_tokens = self.config.conversation_mode.brief_response_max_tokens if voice_mode else llm.max_tokens
+            logger.debug(f"Calling LLM for chat generation (max_tokens={max_tokens})")
+            step_start = time.time()
+            try:
+                response = self.llm_client.generate(
+                    messages=prompt_components.to_messages(),
+                    model=llm.model,
+                    temperature=temperature if temperature is not None else llm.temperature,
+                    top_p=llm.top_p,
+                    max_tokens=max_tokens,
+                    stream=stream,
+                    on_token=write,
+                    stop=stop,
                 )
-                logger.debug(f"Stored the failed answer in session {session_id}")
-
-                # Retrieval (if it ran) already succeeded by this point -- the
-                # LLM call is what failed -- so the trace still has real
-                # retrieval/context data worth persisting for diagnosis.
-                # rag_retrieval_triggered must be set explicitly here too --
-                # found live: a real successful retrieval followed by a
-                # downstream LLM failure still showed
-                # rag_retrieval_triggered=false in the persisted trace
-                # otherwise, despite retrieved/fused/reranked/mmr/
-                # context_chunks all being genuinely populated.
-                trace.rag_retrieval_triggered = should_retrieve
-                trace.model = self.config.rag.llm.model
-                trace.timing = asdict(timing)
-                session_manager.save_query_trace(trace)
-
-            return GenerationResult(
-                answer=error_answer,
-                sources=[],
-                query_type=classification.query_type,
-                mode="chat",
-                metadata={"error": str(e), "llm_generation_failed": True, "request_id": request_id},
-                rag_triggered=False,
-                timing=timing,
-            )
-
-        answer = response.get("message", {}).get("content", "").strip()
+            finally:
+                timing.llm_generation_time = time.time() - step_start
+            answer = response.get("message", {}).get("content", "").strip()
+        except AnswerStoppedError:
+            answer = "".join(written).strip()
+            ending = {"stopped": True}
+        except Exception as e:
+            logger.error(f"The chat answer failed: {e}")
+            answer = "".join(written).strip()
+            ending = {"error": str(e)}
 
         # Estimate token counts (simple approximation: ~4 chars per token)
         assistant_tokens = len(answer) // 4
 
         # Format sources if RAG was used
         sources = []
-        if include_sources and prepared_contexts:
+        if include_sources and prepared_contexts and answer:
             sources = self._format_sources(prepared_contexts)
 
         # Calculate total timing
@@ -547,8 +456,9 @@ class AnswerGenerator:
             "rag_retrieval_failed": rag_retrieval_failed,
             "num_contexts_used": len(prepared_contexts),
             "conversation_turns": len(history) // 2,
-            "total_tokens": prompt_components.total_tokens,
+            "total_tokens": prompt_tokens,
             "llm_model": self.config.rag.llm.model,
+            **ending,
         }
         if rag_retrieval_failed:
             metadata["rag_retrieval_error"] = rag_retrieval_error
@@ -561,8 +471,9 @@ class AnswerGenerator:
         trace.model = self.config.rag.llm.model
         trace.timing = asdict(timing)
 
-        # Store the answer in session if session_manager provided
-        if session_manager and session_id:
+        # A failed answer is stored too, even without a word: what was asked and that it failed must
+        # still be there after a reload. The error stays out of the text, and so out of the history.
+        if session_manager and session_id and (answer or not ending.get("stopped")):
             # Store assistant message with metadata. Reuses request_id as
             # this message's id (see SessionManager.add_message) -- one
             # request = one chat turn = exactly one assistant message row,
@@ -583,9 +494,10 @@ class AnswerGenerator:
                 message_id=request_id,
             )
             logger.debug(f"Stored the answer in session {session_id}")
+        if session_manager and session_id:
             session_manager.save_query_trace(trace)
 
-        logger.info("Chat response generated successfully")
+        logger.info("Chat answer " + ("stopped" if "stopped" in ending else "failed" if ending else "complete"))
 
         return GenerationResult(
             answer=answer,
