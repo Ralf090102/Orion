@@ -176,7 +176,8 @@ The version number stands in `tauri.conf.json`, `Cargo.toml`, `package.json`, `p
 | Building the installer | 38 minutes: 12 to copy the runtime and compile, 26 to pack |
 | Installing over an older version, silently (`/S`) | 2 minutes. Quit Orion in the tray first. Chats, documents and settings stay |
 | The page is there after a start | 2 to 4 seconds |
-| The search models are ready ("Getting ready…" until then) | 10 to 21 seconds, the longest at the first start after installing |
+| The search models are ready ("Getting ready…" until then) | 10 to 21 seconds. Once 57, after hours without Orion |
+| The first word of an answer | 9 seconds for a question asked right after the start, 17 if Ollama has just started too. Then about 1 |
 
 A question can be asked right away, and waits for the models. The libraries behind them take most of that time to import, so `backend/app.py` doesn't import them itself: they are loaded in the background once the port is open.
 

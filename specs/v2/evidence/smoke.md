@@ -40,6 +40,18 @@ Driven by script in the installed window, with three made-up files, which are re
 ## Installed again after the bug sweep
 The installer was built anew from `2ceb432` and run over the first 0.2.0, silently: 176 s, and no file in the data folder changed. The installed `backend` and `src` are the same as in the repository. Opened once: chat, documents, passages and settings have the same fingerprints as before.
 
-## Still to repeat
-- **Leaving a chat while it answers, and asking in another one:** the first chat's answer was complete, the second's took longer than the 90 seconds the script waited, because a game was using the graphics card. In the test window both passed.
-- **The first question after a start,** three times, for the same reason.
+## Two chats at once, and three starts
+Later the same day, with the graphics card free. In the installed app, the second chat's answer had taken longer than the 90 seconds that the script waited, because a game was using the card. These ran in the test window (the same backend, search and Python on made-up data), because the backup of the installed app's data was already deleted. Its page was built before the last fixes, which changed one message and the ingestion page.
+
+- **Leave a chat while it answers, and ask in another one:** both answers are complete, each in its own chat. The first one has 1,119 characters.
+- **The whole walk again,** except offline: all as expected, and what was there before is the same.
+- **The first question,** asked as soon as the page was there, 2.0 to 2.2 s after the start:
+
+| | First word of the first answer | Of the second answer |
+|---|---|---|
+| Ollama just started, 3 starts | 17.1, 17.2 and 17.5 s | 1.1 to 1.2 s |
+| Mistral already in memory, 3 starts | 9.2, 9.3 and 9.4 s | 1.0 s |
+
+The first question waits for the search models, and with Ollama just started also for Mistral. In `pre-v2` it waited 17 and 50 s in the user's log, for the search models alone, which were loaded twice.
+
+- **A slow first start:** the first one of these, three hours after the last in this window and with a game in between, needed 57 s until the search models were ready. The embedding model took 39 s of them, and 7 s at the next start. The likely reason is that Windows had to read the files from the disk again; that wasn't measured.
