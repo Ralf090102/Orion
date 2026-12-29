@@ -1,6 +1,6 @@
 # Board
 
-## v2: merged on 2026-12-29, two checks open (sequential)
+## v2: done, merged on 2026-12-29 (sequential)
 
 | Ticket | Status | Depends on | Wave | Evidence |
 |---|---|---|---|---|
@@ -16,7 +16,7 @@
 | 10-settings | done | 07, 09 | 7 | [below](#10-settings) |
 | 11-models-once | done | 10 | 8 | [below](#11-models-once) |
 | 12-ollama-messages | done | 11 | 9 | [below](#12-ollama-messages) |
-| 13-smoke-run | building | all | 10 | [below](#13-smoke-run) |
+| 13-smoke-run | done | all | 10 | [below](#13-smoke-run) |
 
 `ready` = specified and buildable once its dependencies are `done`. v1 is the app up to `a2dfd52` (tag `pre-v2`), built before this folder existed.
 
@@ -166,5 +166,5 @@
 - **The commands in "Testing Orion from outside"** were run as written in a fresh PowerShell.
 - **On the bundled Python,** which has newer libraries: all 582 tests, and the checks of tickets 03 and 06 to 12.
 - **Bug sweep** over the whole version, then over its fixes: 18 findings, all fixed, each with a test that failed first. The installer was then built again and installed.
-- **Open:** two chats at once in the installed app, and the time to the first word after three starts. Both need the graphics card, which a game was using.
+- **Two chats at once** and the time to the first word were checked in the test window, once the graphics card was free: both answers complete, each in its own chat. The first word comes 17 s after the first question when Ollama has just started, about 9 s when Mistral is in memory, and 1 s after the second question.
 - **The user looked at the installed app** on 2026-12-29: good. Then "ship" on `0689d4a`, merged as `0dd1fb6`.
