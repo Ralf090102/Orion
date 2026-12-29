@@ -33,6 +33,9 @@ from src.utilities.utils import (
 if TYPE_CHECKING:
     from src.utilities.config import OrionConfig
 
+# One at a time: Chroma hands a second thread the connection before it is ready, and two can't create the collection
+_opening = threading.Lock()
+
 
 class FileType(str, Enum):
     """Supported file types for ingestion."""
@@ -178,8 +181,9 @@ class ChromaVectorStore:
         # Normalize paths
         self.knowledge_base_paths = [str(Path(p).resolve()) for p in self.knowledge_base_paths]
 
-        self._initialize_client()
-        self._get_or_create_collection()
+        with _opening:
+            self._initialize_client()
+            self._get_or_create_collection()
 
     def _initialize_client(self) -> None:
         """Initialize Chroma client and ensure persistence directory exists."""
