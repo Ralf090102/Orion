@@ -8,7 +8,8 @@ from src.generation.context_preparer import ContextPreparer, PreparedContext
 from src.generation.prompt_builder import ConversationMessage, PromptBuilder
 from src.generation.query_classifier import QueryClassifier
 from src.generation.trace import QueryTrace
-from src.retrieval.retriever import OrionRetriever
+from src.retrieval.retriever import EmptyKnowledgeBaseError, OrionRetriever
+from src.retrieval.search import SearchResult
 from src.utilities.config import OrionConfig, TimingBreakdown
 from src.utilities.request_context import new_request_id, request_id_var
 
@@ -26,6 +27,40 @@ class GenerationResult:
     metadata: dict[str, Any]
     rag_triggered: bool = False
     timing: TimingBreakdown | None = None
+
+
+def what_it_rests_on(
+    passages: list[PreparedContext],
+    found: list[SearchResult] | None = None,
+    searched: bool = True,
+    search_error: Exception | None = None,
+    attachment: bool = False,
+) -> dict[str, Any]:
+    """
+    The part of an answer's metadata that says what it rests on. It comes from what goes into the prompt,
+    never from the answer's text.
+
+    `grounding` is the first of these that fits:
+        "documents": passages are in the prompt
+        "attachment": the text of a file that came with the question is
+        "failed": the search raised an error
+        "empty": there are no documents to search
+        "none": the search found nothing
+        "off": there was no search
+    `grounded` is true for "documents" only, and only then there is `reranked`: false if the reranker
+    failed, and the passages are the first ones of the search.
+    """
+    if passages:
+        return {"grounding": "documents", "grounded": True, "reranked": all(result.reranked for result in found or [])}
+    if attachment:
+        grounding = "attachment"
+    elif isinstance(search_error, EmptyKnowledgeBaseError):
+        grounding = "empty"
+    elif search_error:
+        grounding = "failed"
+    else:
+        grounding = "none" if searched else "off"
+    return {"grounding": grounding, "grounded": False}
 
 
 class AnswerGenerator:
@@ -128,20 +163,7 @@ class AnswerGenerator:
                 sources=[],
                 query_type=classification.query_type,
                 mode="rag",
-                metadata={"error": str(e), "retrieval_failed": True},
-                rag_triggered=True,
-                timing=timing,
-            )
-
-        if not search_results:
-            logger.warning("No documents retrieved")
-            timing.total_time = time.time() - overall_start
-            return GenerationResult(
-                answer="I couldn't find any relevant information in the knowledge base to answer your question.",
-                sources=[],
-                query_type=classification.query_type,
-                mode="rag",
-                metadata={"no_results": True},
+                metadata={"error": str(e), "retrieval_failed": True, **what_it_rests_on([], search_error=e)},
                 rag_triggered=True,
                 timing=timing,
             )
@@ -162,6 +184,20 @@ class AnswerGenerator:
         max_chunks = self.generation_config.max_context_chunks
         prepared_contexts = prepared_contexts[:max_chunks]
         logger.debug(f"Using {len(prepared_contexts)} prepared contexts")
+        rests_on = what_it_rests_on(prepared_contexts, search_results)
+
+        if not prepared_contexts:
+            logger.warning("No documents retrieved")
+            timing.total_time = time.time() - overall_start
+            return GenerationResult(
+                answer="I couldn't find any relevant information in the knowledge base to answer your question.",
+                sources=[],
+                query_type=classification.query_type,
+                mode="rag",
+                metadata={"no_results": True, **rests_on},
+                rag_triggered=True,
+                timing=timing,
+            )
 
         # Format and surface sources now, ahead of generation -- callers
         # that stream (on_sources set) get them before the LLM call starts,
@@ -184,7 +220,7 @@ class AnswerGenerator:
                 sources=sources if include_sources else [],
                 query_type=classification.query_type,
                 mode="rag",
-                metadata={"error": str(e), "prompt_building_failed": True},
+                metadata={"error": str(e), "prompt_building_failed": True, **rests_on},
                 rag_triggered=True,
                 timing=timing,
             )
@@ -215,7 +251,7 @@ class AnswerGenerator:
                 sources=sources if include_sources else [],
                 query_type=classification.query_type,
                 mode="rag",
-                metadata={"error": str(e), "llm_generation_failed": True},
+                metadata={"error": str(e), "llm_generation_failed": True, **rests_on},
                 rag_triggered=True,
                 timing=timing,
             )
@@ -243,6 +279,7 @@ class AnswerGenerator:
             "citation_numbers": citations_used,
             "total_tokens": prompt_components.total_tokens,
             "llm_model": self.config.rag.llm.model,
+            **rests_on,
         }
 
         logger.info("RAG response generated successfully")
@@ -270,6 +307,7 @@ class AnswerGenerator:
         request_id: str | None = None,
         history: list[ConversationMessage] | None = None,
         stop: Stop | None = None,
+        attachment: bool = False,
     ) -> GenerationResult:
         """
         Generate a conversational chat response.
@@ -297,10 +335,12 @@ class AnswerGenerator:
                 the key of the QueryTrace this call assembles and persists.
             history: The conversation so far, for callers without a session
             stop: Ends the answer from another thread
+            attachment: Whether the message holds the text of a file
 
         Returns:
             GenerationResult with answer and optional sources. If the answer was stopped or failed,
             it holds what was written until then, and the metadata has "stopped" or "error".
+            The metadata also says what the answer rests on: see what_it_rests_on().
         """
         logger.info(f"Generating chat response for message: {message[:100]}..." + (" [voice_mode]" if voice_mode else ""))
         request_id = request_id or new_request_id()
@@ -327,14 +367,7 @@ class AnswerGenerator:
 
         prepared_contexts = []
         search_results = []
-        # Distinct from should_retrieve (whether retrieval was attempted) --
-        # this tracks whether an attempted retrieval actually failed, so the
-        # two are never conflated in metadata below: "RAG wasn't needed" and
-        # "RAG was needed but silently failed" used to look identical to any
-        # caller, which is exactly what made an empty/misconfigured
-        # knowledge base indistinguishable from working-as-intended chat.
-        rag_retrieval_failed = False
-        rag_retrieval_error: str | None = None
+        search_error: Exception | None = None
 
         # Retrieve documents if needed
         if should_retrieve:
@@ -371,23 +404,13 @@ class AnswerGenerator:
                     )
                     logger.info(f"Retrieved and prepared {len(prepared_contexts)} contexts for chat")
             except Exception as e:
-                # Chat mode keeps answering conversationally without context
-                # on a retrieval failure -- that's the correct degrade-
-                # gracefully design here (unlike explicit RAG mode, which
-                # returns a visible error/no-results answer instead, see
-                # generate_rag_response() above). But silently continuing
-                # used to leave zero trace anywhere that retrieval was even
-                # attempted, let alone that it failed -- e.g. an empty
-                # knowledge base (_check_knowledge_base()'s ValueError) was
-                # completely indistinguishable from RAG legitimately not
-                # being needed. Log loud and record it in metadata instead,
-                # so the failure is at least diagnosable.
+                # The chat goes on without the documents, and the metadata, the prompt and the page say so
                 logger.error(f"RAG retrieval in chat mode failed: {e}", exc_info=True)
-                rag_retrieval_failed = True
-                rag_retrieval_error = str(e)
+                search_error = e
                 trace.rag_retrieval_failed = True
-                trace.rag_retrieval_error = rag_retrieval_error
-                # Continue without RAG context
+                trace.rag_retrieval_error = str(e)
+
+        rests_on = what_it_rests_on(prepared_contexts, search_results, should_retrieve, search_error, attachment)
 
         # Build the prompt (with or without RAG context) and ask the LLM
         written: list[str] = []
@@ -406,6 +429,7 @@ class AnswerGenerator:
                 contexts=prepared_contexts if prepared_contexts else None,
                 history=history,
                 voice_mode=voice_mode,
+                grounding=rests_on["grounding"],
             )
             prompt_tokens = prompt_components.total_tokens
             timing.prompt_building_time = time.time() - step_start
@@ -453,15 +477,16 @@ class AnswerGenerator:
             "request_id": request_id,
             "query_type": classification.query_type,
             "rag_retrieval_triggered": should_retrieve,
-            "rag_retrieval_failed": rag_retrieval_failed,
+            "rag_retrieval_failed": search_error is not None,
             "num_contexts_used": len(prepared_contexts),
             "conversation_turns": len(history) // 2,
             "total_tokens": prompt_tokens,
             "llm_model": self.config.rag.llm.model,
+            **rests_on,
             **ending,
         }
-        if rag_retrieval_failed:
-            metadata["rag_retrieval_error"] = rag_retrieval_error
+        if search_error:
+            metadata["rag_retrieval_error"] = str(search_error)
 
         # Finalize the trace alongside metadata -- same information, two
         # destinations: metadata is the small per-message summary already

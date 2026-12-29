@@ -1,5 +1,5 @@
 <script lang="ts">
-	import type { Message } from "$lib/types/Message";
+	import type { Grounding, Message } from "$lib/types/Message";
 	import { tick } from "svelte";
 
 	import { usePublicConfig } from "$lib/utils/PublicConfig.svelte";
@@ -375,6 +375,16 @@
 		message.content.replace(THINK_BLOCK_REGEX, "").trim()
 	);
 
+	const NOT_FROM_DOCUMENTS: Partial<Record<Grounding, string>> = {
+		none: "Not from your documents",
+		empty: "Not from your documents: you haven't added any yet",
+		failed: "Search failed, so this isn't from your documents",
+	};
+	// Under what was written, once the answer has ended
+	let notFromDocuments = $derived(
+		message.grounding && message.content && !(isLast && loading) ? NOT_FROM_DOCUMENTS[message.grounding] : undefined
+	);
+
 	// RAG sources actually retrieved for this message, mapped to the shape
 	// MarkdownRenderer's inline-citation linking expects. Local documents have
 	// no navigable link -- addInlineCitations falls back to a citation-text
@@ -576,6 +586,9 @@
 			{/if}
 			{#if message.error}
 				<p class="text-sm text-red-600 dark:text-red-400" role="alert">{message.error}</p>
+			{/if}
+			{#if notFromDocuments}
+				<p data-exclude-from-copy class="text-xs text-gray-500 dark:text-gray-400">{notFromDocuments}</p>
 			{/if}
 
 			{#if !loading && message.sources?.length}

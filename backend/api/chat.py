@@ -219,6 +219,8 @@ async def get_session(
                 tokens=msg.get("tokens", 0),
                 timestamp=msg.get("timestamp", ""),
                 sources=msg.get("sources") or [],
+                grounding=msg.get("metadata", {}).get("grounding"),
+                grounded=msg.get("metadata", {}).get("grounded"),
                 stopped=bool(msg.get("metadata", {}).get("stopped")),
                 error=msg.get("metadata", {}).get("error"),
             )
@@ -572,6 +574,7 @@ async def send_message(
             "model": config.rag.llm.model,
             "rag_mode": rag_mode,
             "stopped": result.metadata.get("stopped", False),
+            **{key: result.metadata.get(key) for key in ("grounding", "grounded")},
         }
 
         logger.info(

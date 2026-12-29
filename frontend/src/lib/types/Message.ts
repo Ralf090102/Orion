@@ -13,6 +13,9 @@ export type ChatSource = {
 	page?: number | null;
 };
 
+// What an answer rests on: passages of the documents, an attached file, or neither and why
+export type Grounding = "documents" | "attachment" | "failed" | "empty" | "none" | "off";
+
 export type Message = Partial<Timestamps> & {
 	from: "user" | "assistant" | "system";
 	id: ReturnType<typeof v4>;
@@ -24,6 +27,8 @@ export type Message = Partial<Timestamps> & {
 	// retrieved -- independent of whether the LLM's own text includes a
 	// [N] citation marker for it.
 	sources?: ChatSource[];
+	// Set by the backend, not taken from the text. Answers from before v2 have none.
+	grounding?: Grounding;
 
 	// Optional server or client-side reasoning content (<think> blocks)
 	reasoning?: string;

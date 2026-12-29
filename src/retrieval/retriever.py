@@ -30,6 +30,10 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+class EmptyKnowledgeBaseError(ValueError):
+    """There is nothing to search yet."""
+
+
 class OrionRetriever:
     """
     High-level document retriever for Orion.
@@ -98,13 +102,13 @@ class OrionRetriever:
             Number of documents in the knowledge base.
 
         Raises:
-            ValueError: If no documents are found.
+            EmptyKnowledgeBaseError: If no documents are found.
         """
         stats = self._vector_store.get_collection_stats()
         doc_count = stats.get("document_count", 0)
 
         if doc_count == 0:
-            raise ValueError("No documents found in knowledge base. " "Please run ingestion first.")
+            raise EmptyKnowledgeBaseError("No documents found in knowledge base. Please run ingestion first.")
 
         log_info(f"Found {doc_count} documents in knowledge base", config=self.config)
         return doc_count
@@ -171,7 +175,8 @@ class OrionRetriever:
             k: Number of top results to return
 
         Returns:
-            Reranked search results
+            Reranked search results. If the reranker fails, the first k results as the search ranked them:
+            their search_type then doesn't say "reranked".
         """
         if not results:
             return results
@@ -183,7 +188,11 @@ class OrionRetriever:
             docs_to_rerank.append(doc)
 
         # Rerank documents
-        reranked_docs = self._reranker.rerank_documents(query, docs_to_rerank, top_k=k)
+        try:
+            reranked_docs = self._reranker.rerank_documents(query, docs_to_rerank, top_k=k)
+        except Exception as e:
+            log_error(f"Reranking failed, so the first {k} passages of the search are used: {e}", config=self.config)
+            return results[:k]
 
         # Convert back to SearchResult objects
         reranked_results = []
@@ -301,8 +310,10 @@ class OrionRetriever:
             if a human-readable string is wanted (e.g. for a CLI).
 
         Raises:
-            ValueError: If knowledge base is empty or search type is invalid
-            RuntimeError: If retrieval components fail to initialize
+            EmptyKnowledgeBaseError: If the knowledge base is empty
+            ValueError: If the search type is invalid
+            Exception: Whatever went wrong in a part of the search, except the reranker. Nothing found
+                is an empty list, and only that.
         """
         import time
 

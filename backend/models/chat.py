@@ -184,6 +184,12 @@ class Message(BaseModel):
         description="RAG source citations for this message, if any (empty for user messages "
         "or assistant messages that didn't use retrieval)",
     )
+    grounding: str | None = Field(
+        default=None,
+        description="What an answer rests on: documents, attachment, failed (the search), empty (no documents to "
+        "search), none (nothing found) or off (no search). Null for questions, and for answers from before v2",
+    )
+    grounded: bool | None = Field(default=None, description="Whether the answer rests on the user's documents")
     stopped: bool = Field(default=False, description="Whether the user stopped this answer")
     error: str | None = Field(default=None, description="Why this answer failed. The content is what was written before")
 

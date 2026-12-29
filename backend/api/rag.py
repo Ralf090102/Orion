@@ -275,9 +275,12 @@ async def ask_question(
             sources=sources,
             query=query,
             query_type=result.query_type,
+            grounding=result.metadata.get("grounding"),
+            grounded=result.metadata.get("grounded"),
             processing_time=processing_time,
             metadata={
                 "mode": result.mode,
+                "reranked": result.metadata.get("reranked"),
                 "model": config.rag.llm.model,
                 "temperature": request.temperature if request.temperature is not None else config.rag.llm.temperature,
                 "k": k,
@@ -431,6 +434,7 @@ async def ask_stream(
                     "model": config.rag.llm.model,
                     "temperature": temperature,
                     "k": request.k,
+                    **{key: result.metadata.get(key) for key in ("grounding", "grounded", "reranked")},
                 },
             )
             yield f"data: {metadata_chunk.model_dump_json()}\n\n"

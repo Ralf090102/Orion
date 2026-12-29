@@ -477,22 +477,17 @@ class ChromaVectorStore:
         if include is None:
             include = ["documents", "metadatas", "distances"]
 
-        try:
-            n_results = min(n_results, self.config.rag.retrieval.max_k)
+        n_results = min(n_results, self.config.rag.retrieval.max_k)
 
-            results = self.collection.query(
-                query_embeddings=query_embeddings,
-                n_results=n_results,
-                where=where,
-                include=include,
-            )
+        results = self.collection.query(
+            query_embeddings=query_embeddings,
+            n_results=n_results,
+            where=where,
+            include=include,
+        )
 
-            log_debug(f"Query returned {len(results.get('ids', [[]])[0])} results", self.config)
-            return results
-
-        except Exception as e:
-            log_error(f"Failed to query vector store: {e}", config=self.config)
-            return {"ids": [[]], "distances": [[]], "metadatas": [[]], "documents": [[]]}
+        log_debug(f"Query returned {len(results.get('ids', [[]])[0])} results", self.config)
+        return results
 
     def get_document_by_id(self, doc_id: str) -> dict[str, Any] | None:
         """
@@ -535,47 +530,42 @@ class ChromaVectorStore:
         if self.collection is None:
             self._get_or_create_collection()
 
-        try:
-            count = self.collection.count()
+        count = self.collection.count()
 
-            # Get file type distribution
-            all_data = self.collection.get(include=["metadatas"])
-            file_type_counts = {}
-            unique_files = set()
-            knowledge_base_coverage = {kb: 0 for kb in self.knowledge_base_paths}
+        # Get file type distribution
+        all_data = self.collection.get(include=["metadatas"])
+        file_type_counts = {}
+        unique_files = set()
+        knowledge_base_coverage = {kb: 0 for kb in self.knowledge_base_paths}
 
-            if all_data.get("metadatas"):
-                for metadata in all_data["metadatas"]:
-                    if metadata:
-                        # Count by file type
-                        file_type = metadata.get("file_type", "unknown")
-                        file_type_counts[file_type] = file_type_counts.get(file_type, 0) + 1
+        if all_data.get("metadatas"):
+            for metadata in all_data["metadatas"]:
+                if metadata:
+                    # Count by file type
+                    file_type = metadata.get("file_type", "unknown")
+                    file_type_counts[file_type] = file_type_counts.get(file_type, 0) + 1
 
-                        # Track unique files
-                        source = metadata.get("source_file")
-                        if source:
-                            unique_files.add(source)
+                    # Track unique files
+                    source = metadata.get("source_file")
+                    if source:
+                        unique_files.add(source)
 
-                            # Count files per KB path
-                            for kb_path in self.knowledge_base_paths:
-                                if source.startswith(kb_path):
-                                    knowledge_base_coverage[kb_path] += 1
-                                    break
+                        # Count files per KB path
+                        for kb_path in self.knowledge_base_paths:
+                            if source.startswith(kb_path):
+                                knowledge_base_coverage[kb_path] += 1
+                                break
 
-            return {
-                "document_count": count,
-                "unique_files": len(unique_files),
-                "collection_name": self._collection_name,
-                "persist_directory": self.vectorstore_config.persist_directory,
-                "distance_metric": self.vectorstore_config.distance_metric,
-                "file_type_distribution": file_type_counts,
-                "knowledge_base_paths": self.knowledge_base_paths,
-                "knowledge_base_coverage": knowledge_base_coverage,
-            }
-
-        except Exception as e:
-            log_error(f"Failed to get collection stats: {e}", config=self.config)
-            return {"document_count": 0, "error": str(e)}
+        return {
+            "document_count": count,
+            "unique_files": len(unique_files),
+            "collection_name": self._collection_name,
+            "persist_directory": self.vectorstore_config.persist_directory,
+            "distance_metric": self.vectorstore_config.distance_metric,
+            "file_type_distribution": file_type_counts,
+            "knowledge_base_paths": self.knowledge_base_paths,
+            "knowledge_base_coverage": knowledge_base_coverage,
+        }
 
     def get_chunks_by_source(self, source_file: str) -> list[dict[str, Any]]:
         """

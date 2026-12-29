@@ -158,6 +158,7 @@
 					createdAt: new Date(msg.timestamp),
 					updatedAt: new Date(msg.timestamp),
 					sources: msg.sources?.length ? msg.sources : undefined,
+					grounding: msg.grounding ?? undefined,
 					stopped: msg.stopped,
 					error: msg.error ?? undefined,
 				}));
@@ -254,6 +255,7 @@
 				if (answer) change(answer.id, { content: answer.content + content });
 			},
 			onSources: (sources, requestId) => change(answerOf(requestId)?.id, { sources }),
+			onGrounding: (grounding, requestId) => change(answerOf(requestId)?.id, { grounding }),
 			onDone: (requestId, stopped) => {
 				const answer = answerOf(requestId);
 				if (!answer) {

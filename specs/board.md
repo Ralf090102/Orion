@@ -12,8 +12,8 @@
 | 06-documents | done | 02 | 3 | [below](#06-documents) |
 | 07-ingestion-report | done | 06 | 4 | [below](#07-ingestion-report) |
 | 08-cleaner-text | done | 07 | 5 | [below](#08-cleaner-text) |
-| 09-nothing-found | ready | 05, 08 | 6 | |
-| 10-settings | ready | 07, 09 | 7 | |
+| 09-nothing-found | done | 05, 08 | 6 | |
+| 10-settings | building | 07, 09 | 7 | |
 | 11-models-once | ready | 10 | 8 | |
 | 12-ollama-messages | ready | 11 | 9 | |
 | 13-smoke-run | ready | all | 10 | |
@@ -107,3 +107,14 @@
 - **Built twice** with `scripts/build_test_index.py`: the same 276 passages, ids and texts. The old index is kept in `data/chroma-data-pre-v2`, byte for byte.
 - **Git** ignores `data/test-docs/` and `data/chroma-data-pre-v2` by a rule each (`git check-ignore -v`), and no question or quote is in the diff.
 - **The tests notice:** 8 rules broken one at a time, a test fails each time. 347 tests pass.
+
+### 09-nothing-found
+2026-12-29. With Mistral: [nothing-found.md](v2/evidence/nothing-found.md).
+- **The six values,** through the socket and in the saved message, with a file in each case, over the real generator, retriever and Chroma: `test/api/test_grounding.py`. The same in `/api/ask`, `/api/ask/stream` and `/message`.
+- **Real errors,** real models and really damaged files: the vector index gone, a table gone, the file cut off, a vector of another size, no embedding model: `failed`, each with its reason in the metadata. No reranker model: `documents` with `reranked: false`. Nothing added: `empty`. On `pre-v2`, a vector of another size looked like "nothing found", and a damaged index said "No documents found".
+- **Mistral:** of the 31 questions that find nothing, 25 answers say that the documents don't have it (81%; with another seed 26). `grounding` is `none` for all.
+- **No harm:** 12 questions that find their passage have the same prompt as before, letter by letter. Of all 65, one or two differ, and between two runs of the old code as well: Chroma's search is approximate (in the backlog).
+- **Prompts** for `none`, `empty` and `failed`, in chat and voice, without "provided context" and "cite sources": `test/unit/test_prompt_without_passages.py`. "As I mentioned before" is in none of the answers.
+- **The page:** [the three labels](v2/evidence/09-labels.png), light and dark, after a reload, 1200 and 400 pixels wide. By script with the real Ollama: the label comes only at the end, stays while the next answer is written, and is under a stopped answer too. After 60 reloads it was there 60 times.
+- **Not disturbed by an ingest:** 171 questions while 61 files came in four times, twice after clearing: all found their passage, no search failed. That is with the models already loaded. `/api/query` loads them anew after every ingest and then fails with "Cannot copy out of meta tensor", which ticket 11 ends.
+- **The tests notice:** 22 rules broken one at a time, a test fails each time. 415 tests pass. 82 type errors in the frontend, as before.

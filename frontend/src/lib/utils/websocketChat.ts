@@ -3,7 +3,7 @@
  * Connects to FastAPI WebSocket endpoint at /ws/chat/{session_id}
  */
 
-import type { ChatSource } from "$lib/types/Message";
+import type { ChatSource, Grounding } from "$lib/types/Message";
 
 export interface WebSocketChatOptions {
 	sessionId: string;
@@ -11,6 +11,7 @@ export interface WebSocketChatOptions {
 	onStarted?: (requestId: string) => void;
 	onMessage: (content: string, requestId: string) => void;
 	onSources?: (sources: ChatSource[], requestId: string) => void;
+	onGrounding?: (grounding: Grounding, requestId: string) => void;
 	onDone?: (requestId: string, stopped: boolean) => void;
 	// Without a request id, the server didn't take the question
 	onError?: (error: string, requestId?: string) => void;
@@ -74,7 +75,9 @@ export class WebSocketChat {
 							this.options.onSources?.(sources, data.request_id);
 						}
 					} else if (data.type === 'metadata') {
-						// Metadata received (processing time, RAG status, etc.)
+						if (data.data?.grounding) {
+							this.options.onGrounding?.(data.data.grounding, data.request_id);
+						}
 					} else if (data.type === 'title') {
 						// Session title generated - notify parent to update sidebar
 						console.log('[WebSocket] Session title generated:', data.content);

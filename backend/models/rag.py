@@ -259,6 +259,12 @@ class AskResponse(BaseModel):
         default="general",
         description="Detected query type (factual, analytical, procedural, etc.)",
     )
+    grounding: str | None = Field(
+        default=None,
+        description="What the answer rests on: documents, failed (the search), empty (no documents to search) "
+        "or none (nothing found)",
+    )
+    grounded: bool | None = Field(default=None, description="Whether the answer rests on the user's documents")
     processing_time: float = Field(..., description="Total processing time in seconds")
     metadata: dict[str, Any] = Field(
         default_factory=dict,

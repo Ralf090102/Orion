@@ -84,3 +84,9 @@ The numbers R1 to R16 in the tickets are the rows of that review.
 - 2026-12-29, 07: `test/api/test_documents.py` is now `test_documents_api.py`. GitHub runs both test folders in one go, where two files of the same name clash. That failed the run of ticket 06, and was hidden here by running the folders separately.
 - 2026-12-29, 08: the cleaner leaves a little more alone than the ticket lists, for the same reason: `../src` became `.../src`, `??` became `?`, and "a .NET app" became "a.NET app".
 - 2026-12-29, 08: the results named `v2-…` are in a copy of Lyra's home, since the real one stays as it is. Saving `v2-ends` there is for the user to decide at the end.
+- 2026-12-29, 09: the text in the prompt also says why there is nothing (nothing matched, nothing added, search failed) and gives an example of the first sentence. Without the example, 17 of 31 answers said it; with it, 25.
+- 2026-12-29, 09: the default system prompt is also replaced for `attachment` and `off`, since it asks for citations.
+- 2026-12-29, 09: one file outside its list, `frontend/src/lib/utils/websocketChat.ts`, which passes the value on to the page. `/api/chat/sessions/{id}/message` has it as well.
+- 2026-12-29, 09: the socket sends `metadata` before an error too. The part of an answer that was written before the error then has its label at once, and not only after a reload.
+- 2026-12-29, 09: an index of nothing but numbers and signs made the keyword search divide by zero. It was hidden before, and would now be `failed`. Such an index is searched by meaning alone.
+- 2026-12-29, 11: during an ingest, `/api/query` answered every question with an error, because each one loads the models again beside the ingest. Added to the ticket's checks: no search fails while files come in.

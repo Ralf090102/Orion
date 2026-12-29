@@ -10,5 +10,6 @@ With the real API process on a temporary folder and port 8100.
 - **Claude-runs, Lyra:** no question changed against a run saved right before this ticket.
 
 - **Claude-runs, busy start (fails on 04's state):** an ingest and two searches sent the moment the API answers, during the warm-up: all three work, each model is loaded once, and the API is still there. 5 starts.
+- **Claude-runs, during an ingest (fails on 09's state):** `/api/query` sent again and again while 61 files come in twice, once after clearing: no search fails.
 
 Done when all pass.

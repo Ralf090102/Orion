@@ -153,6 +153,9 @@ class FakeEmbeddingManager:
     def encode_batch(self, texts):
         return [[float(len(text)), float(sum(map(ord, text)) % 997), 1.0] for text in texts]
 
+    def encode_single(self, text):
+        return self.encode_batch([text])[0]
+
 
 @pytest.fixture
 def library(test_config, tmp_path, monkeypatch):

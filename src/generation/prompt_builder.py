@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Optional
 
 from src.generation.context_preparer import PreparedContext
+from src.utilities.config import LLMConfig
 from src.utilities.utils import ensure_config, log_debug, log_warning
 
 # Voice conversation mode instructions - prepended to system prompt when voice_mode=True
@@ -28,6 +29,29 @@ Rules:
 
 Remember: This is speech, not text. Think "podcast conversation" not "written essay".
 """
+
+# In place of the default system prompt when there are no passages: that one says to use and cite them
+SYSTEM_PROMPT_WITHOUT_PASSAGES = "You are Orion, a helpful AI assistant."
+
+# Added to the system prompt when a search gave nothing: {grounding: (why, how to say it)}
+NOTHING_FOUND = {
+    "none": (
+        "The user's documents were searched, and nothing in them matched this message.",
+        "I found nothing about this in your documents.",
+    ),
+    "empty": (
+        "The user hasn't added any documents yet, so there was nothing to search.",
+        "You haven't added any documents yet.",
+    ),
+    "failed": (
+        "The search of the user's documents failed, so you have nothing from them.",
+        "I couldn't search your documents this time.",
+    ),
+}
+SAY_SO = (
+    'IMPORTANT: {why} Tell the user so in your first sentence, for example: "{example}" After that you may '
+    "answer from general knowledge, but say that it does not come from their documents, and cite nothing."
+)
 
 if TYPE_CHECKING:
     from src.utilities.config import OrionConfig
@@ -216,6 +240,7 @@ class PromptBuilder:
         contexts: list[PreparedContext] | None = None,
         history: list[ConversationMessage] | None = None,
         voice_mode: bool = False,
+        grounding: str = "off",
     ) -> PromptComponents:
         """
         Build a conversational prompt with optional RAG augmentation.
@@ -227,6 +252,8 @@ class PromptBuilder:
             history: The chat so far, without this message. Several chats share this
                 builder, so it keeps none itself.
             voice_mode: If True, prepend voice conversation instructions for brief, TTS-friendly responses
+            grounding: What the answer rests on (see what_it_rests_on() in generate.py). It tells why there
+                are no contexts.
 
         Returns:
             PromptComponents with conversation history and optional context
@@ -257,14 +284,17 @@ class PromptBuilder:
 
         # Build system prompt for chat mode
         # In voice mode, use voice-optimized instructions instead of standard chat instructions
+        own_prompt = self.llm_config.system_prompt
+        if not use_rag and own_prompt == LLMConfig.system_prompt:
+            own_prompt = SYSTEM_PROMPT_WITHOUT_PASSAGES
         if voice_mode:
-            system_prompt = f"{self.llm_config.system_prompt}\n{VOICE_MODE_INSTRUCTIONS}"
+            system_prompt = f"{own_prompt}\n{VOICE_MODE_INSTRUCTIONS}"
             if use_rag:
                 system_prompt += "\nYou have access to knowledge base information - summarize it briefly and conversationally."
             log_debug("Using voice mode instructions for brief, TTS-friendly responses", self.config)
         elif use_rag:
             system_prompt = (
-                f"{self.llm_config.system_prompt}\n\n"
+                f"{own_prompt}\n\n"
                 "CHAT MODE INSTRUCTIONS:\n"
                 "• You're having a casual, friendly conversation with the user\n"
                 "• Use the conversation history to remember what you've discussed\n"
@@ -288,7 +318,7 @@ class PromptBuilder:
             )
         else:
             system_prompt = (
-                f"{self.llm_config.system_prompt}\n\n"
+                f"{own_prompt}\n\n"
                 "CHAT MODE INSTRUCTIONS:\n"
                 "• You're having a casual, friendly conversation with the user\n"
                 "• Use the conversation history to maintain context and build on previous messages\n"
@@ -296,9 +326,11 @@ class PromptBuilder:
                 "• Use contractions and casual language (it's, you're, that's)\n"
                 "• Keep it conversational - avoid formal or academic tone\n"
                 "• Phrases like 'Yeah', 'Actually', 'So', 'Basically' are totally fine\n"
-                "• Be concise unless the user wants more depth\n"
-                "• Feel free to acknowledge previous conversation ('As I mentioned before...')"
+                "• Be concise unless the user wants more depth"
             )
+        if not use_rag and grounding in NOTHING_FOUND:
+            why, example = NOTHING_FOUND[grounding]
+            system_prompt += "\n\n" + SAY_SO.format(why=why, example=example)
 
         # Trim history to fit token budget
         trimmed_history = self._trim_history_to_budget(

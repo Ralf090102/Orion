@@ -290,11 +290,6 @@ Reply with ONLY the title, nothing else. No quotes, no explanations."""
                 ]
                 await self.send_message("sources", data={"sources": sources}, request_id=request_id)
 
-            if result.metadata.get("error"):
-                # Failures of the model are saved with the answer instead of raised
-                await self.send_error(result.metadata["error"], request_id=request_id)
-                return
-
             processing_time = time.time() - start_time
             await self.send_message(
                 "metadata",
@@ -305,9 +300,15 @@ Reply with ONLY the title, nothing else. No quotes, no explanations."""
                     "model": self.config.rag.llm.model,
                     "rag_mode": rag_mode,
                     "processing_time": processing_time,
+                    **{key: result.metadata.get(key) for key in ("grounding", "grounded", "reranked")},
                 },
                 request_id=request_id,
             )
+            if result.metadata.get("error"):
+                # Failures of the model are saved with the answer instead of raised
+                await self.send_error(result.metadata["error"], request_id=request_id)
+                return
+
             stopped = result.metadata.get("stopped", False)
             done = {"session_id": self.session_id, "processing_time": processing_time, "stopped": stopped}
             await self.send_message("done", data=done, request_id=request_id)
@@ -338,23 +339,26 @@ Reply with ONLY the title, nothing else. No quotes, no explanations."""
             rag_mode = options.get("rag_mode") or self.config.rag.generation.rag_trigger_mode
 
         files = options.get("files", [])
+        attachment = False
         if files:
             from src.utilities.file_parser import parse_multiple_files
 
             logger.info(f"Processing {len(files)} uploaded file(s)")
             try:
-                file_context, _ = await asyncio.to_thread(
+                file_context, parsed = await asyncio.to_thread(
                     parse_multiple_files, files, config=self.config, max_per_file=5000  # Limit chars per file
                 )
             except Exception as e:
                 raise ValueError(f"the uploaded files can't be read: {e}") from e
             if file_context:
                 message = f"{file_context}\n\n**User Question:**\n{message}"
+            attachment = any(file.get("text_length") for file in parsed)
 
         question = {
             "message": message,
             "include_sources": options.get("include_sources", False),
             "voice_mode": voice_mode,
+            "attachment": attachment,
         }
         if options.get("temperature") is not None:
             question["temperature"] = options["temperature"]

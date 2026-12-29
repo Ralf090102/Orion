@@ -57,6 +57,11 @@ class SearchResult:
             embedding = list(embedding)
         self.embedding = embedding  # Cache embedding to avoid re-computation in MMR
 
+    @property
+    def reranked(self) -> bool:
+        """Whether the score is the reranker's."""
+        return "_reranked" in self.search_type
+
     def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary representation."""
         result = {
@@ -106,79 +111,71 @@ class SemanticSearcher:
             log_warning("Empty query provided for semantic search", config=self.config)
             return []
 
-        try:
-            query_embedding = self.embedding_manager.encode_single(query)
-            if not query_embedding:
-                log_warning("Failed to generate query embedding", config=self.config)
-                return []
+        query_embedding = self.embedding_manager.encode_single(query)
+        if not query_embedding:
+            raise RuntimeError("The question couldn't be embedded")  # the log has the reason
 
-            if similarity_threshold is None:
-                similarity_threshold = self.config.rag.retrieval.similarity_threshold
+        if similarity_threshold is None:
+            similarity_threshold = self.config.rag.retrieval.similarity_threshold
 
-            results = self.vector_store.query(
-                query_embeddings=[query_embedding],
-                n_results=k,
-                where=metadata_filter,
-                include=["documents", "metadatas", "distances", "embeddings"],
-            )
+        results = self.vector_store.query(
+            query_embeddings=[query_embedding],
+            n_results=k,
+            where=metadata_filter,
+            include=["documents", "metadatas", "distances", "embeddings"],
+        )
 
-            search_results = []
-            if results["ids"] and results["ids"][0]:
-                for i in range(len(results["ids"][0])):
-                    # Lower distance = higher similarity
-                    distance = results["distances"][0][i] if results["distances"] else float("inf")
+        search_results = []
+        if results["ids"] and results["ids"][0]:
+            for i in range(len(results["ids"][0])):
+                # Lower distance = higher similarity
+                distance = results["distances"][0][i] if results["distances"] else float("inf")
 
-                    # Convert distance to similarity score (0-1 range, higher is better)
-                    if distance == 0:
-                        similarity_score = 1.0  # Perfect match
-                    elif distance == float("inf"):
-                        similarity_score = 0.0  # No match
-                    elif self.config.rag.vectorstore.distance_metric == "cosine":
-                        # For cosine distance: similarity = 1 - distance
-                        # More intuitive: 0.8 means 80% similar
-                        similarity_score = max(0.0, 1.0 - distance)
-                    else:
-                        # Fallback for other metrics (L2, IP): use exponential decay
-                        import math
+                # Convert distance to similarity score (0-1 range, higher is better)
+                if distance == 0:
+                    similarity_score = 1.0  # Perfect match
+                elif distance == float("inf"):
+                    similarity_score = 0.0  # No match
+                elif self.config.rag.vectorstore.distance_metric == "cosine":
+                    # For cosine distance: similarity = 1 - distance
+                    # More intuitive: 0.8 means 80% similar
+                    similarity_score = max(0.0, 1.0 - distance)
+                else:
+                    # Fallback for other metrics (L2, IP): use exponential decay
+                    import math
 
-                        similarity_score = math.exp(-distance)
+                    similarity_score = math.exp(-distance)
 
-                    # Apply threshold filter
-                    if similarity_score >= similarity_threshold:
-                        # Get embedding if available from query results.
-                        # SearchResult.__init__ normalizes whatever type comes
-                        # in (ChromaDB returns raw numpy.ndarray), so pass it
-                        # through as-is once found -- but finding it means
-                        # checking presence/emptiness on the *raw* Chroma
-                        # response first, which is itself numpy.ndarray-typed
-                        # (not yet a SearchResult), so a bare truthiness check
-                        # here raises the same "truth value of an array is
-                        # ambiguous" error this exact guard used to raise
-                        # downstream, before SearchResult.__init__ existed to
-                        # normalize it.
-                        result_embedding = None
-                        embeddings = results.get("embeddings")
-                        if embeddings is not None and len(embeddings) > 0 and len(embeddings[0]) > 0:
-                            result_embedding = embeddings[0][i]
+                # Apply threshold filter
+                if similarity_score >= similarity_threshold:
+                    # Get embedding if available from query results.
+                    # SearchResult.__init__ normalizes whatever type comes
+                    # in (ChromaDB returns raw numpy.ndarray), so pass it
+                    # through as-is once found -- but finding it means
+                    # checking presence/emptiness on the *raw* Chroma
+                    # response first, which is itself numpy.ndarray-typed
+                    # (not yet a SearchResult), so a bare truthiness check
+                    # here raises the same "truth value of an array is
+                    # ambiguous" error this exact guard used to raise
+                    # downstream, before SearchResult.__init__ existed to
+                    # normalize it.
+                    result_embedding = None
+                    embeddings = results.get("embeddings")
+                    if embeddings is not None and len(embeddings) > 0 and len(embeddings[0]) > 0:
+                        result_embedding = embeddings[0][i]
 
-                        search_result = SearchResult(
-                            document_id=results["ids"][0][i],
-                            content=results["documents"][0][i] if results["documents"] else "",
-                            metadata=results["metadatas"][0][i] if results["metadatas"] else {},
-                            score=similarity_score,
-                            search_type="semantic",
-                            embedding=result_embedding,
-                        )
-                        search_results.append(search_result)
+                    search_result = SearchResult(
+                        document_id=results["ids"][0][i],
+                        content=results["documents"][0][i] if results["documents"] else "",
+                        metadata=results["metadatas"][0][i] if results["metadatas"] else {},
+                        score=similarity_score,
+                        search_type="semantic",
+                        embedding=result_embedding,
+                    )
+                    search_results.append(search_result)
 
-            log_debug(
-                f"Semantic search returned {len(search_results)} results above threshold {similarity_threshold}", self.config
-            )
-            return search_results
-
-        except Exception as e:
-            log_warning(f"Semantic search failed: {e}", config=self.config)
-            return []
+        log_debug(f"Semantic search returned {len(search_results)} results above threshold {similarity_threshold}", self.config)
+        return search_results
 
 
 class KeywordSearcher:
@@ -214,33 +211,28 @@ class KeywordSearcher:
             log_warning("No vector store connected to keyword searcher", config=self.config)
             return False
 
-        try:
-            # Apply any pending changes first
-            self._apply_pending_changes()
+        # Apply any pending changes first
+        self._apply_pending_changes()
 
-            # If we still need a full rebuild (first sync or too many changes)
-            if self.bm25 is None or self._needs_rebuild:
-                # Get all documents from vector store
-                if self.vector_store.collection is None:
-                    self.vector_store._get_or_create_collection()
+        # If we still need a full rebuild (first sync or too many changes)
+        if self.bm25 is None or self._needs_rebuild:
+            # Get all documents from vector store
+            if self.vector_store.collection is None:
+                self.vector_store._get_or_create_collection()
 
-                all_data = self.vector_store.collection.get(include=["documents", "metadatas"])
+            all_data = self.vector_store.collection.get(include=["documents", "metadatas"])
 
-                if all_data.get("ids") and all_data["ids"]:
-                    self.index_documents(
-                        documents=all_data["documents"], document_ids=all_data["ids"], metadatas=all_data["metadatas"]
-                    )
-                    self._is_synced = True
-                    self._needs_rebuild = False
-                    log_info(f"Keyword index synced with {len(all_data['ids'])} documents", config=self.config)
-                    return True
-                else:
-                    log_info("Vector store is empty, keyword index not populated", config=self.config)
-                    return False
-
-        except Exception as e:
-            log_warning(f"Failed to sync keyword index: {e}", config=self.config)
-            return False
+            if all_data.get("ids") and all_data["ids"]:
+                self.index_documents(
+                    documents=all_data["documents"], document_ids=all_data["ids"], metadatas=all_data["metadatas"]
+                )
+                self._is_synced = True
+                self._needs_rebuild = False
+                log_info(f"Keyword index synced with {len(all_data['ids'])} documents", config=self.config)
+                return True
+            else:
+                log_info("Vector store is empty, keyword index not populated", config=self.config)
+                return False
 
         return True
 
@@ -331,29 +323,25 @@ class KeywordSearcher:
             log_warning("No documents provided for keyword indexing", config=self.config)
             return
 
-        try:
-            self.documents = list(documents)
-            self.document_ids = list(document_ids)
-            self.document_metadata = list(metadatas)
+        self.documents = list(documents)
+        self.document_ids = list(document_ids)
+        self.document_metadata = list(metadatas)
 
-            # Clear any pending incremental changes since we're doing a full rebuild
-            self._pending_additions.clear()
-            self._pending_removals.clear()
-            self._needs_rebuild = False
+        # Clear any pending incremental changes since we're doing a full rebuild
+        self._pending_additions.clear()
+        self._pending_removals.clear()
+        self._needs_rebuild = False
 
-            # Tokenize documents
-            tokenized_docs = []
-            for doc in documents:
-                tokens = self._tokenize(doc)
-                tokenized_docs.append(tokens)
+        # Tokenize documents
+        tokenized_docs = []
+        for doc in documents:
+            tokens = self._tokenize(doc)
+            tokenized_docs.append(tokens)
 
-            # Create BM25 index
-            self.bm25 = BM25Okapi(tokenized_docs)
+        # Create BM25 index. It divides by the number of words, and an index of numbers and signs has none.
+        self.bm25 = BM25Okapi(tokenized_docs) if any(tokenized_docs) else None
 
-            log_info(f"Indexed {len(documents)} documents for keyword search", config=self.config)
-
-        except Exception as e:
-            log_warning(f"Failed to index documents for keyword search: {e}", config=self.config)
+        log_info(f"Indexed {len(documents)} documents for keyword search", config=self.config)
 
     def _tokenize(self, text: str) -> list[str]:
         """
@@ -403,43 +391,38 @@ class KeywordSearcher:
             log_warning("Empty query or BM25 not initialized", config=self.config)
             return []
 
-        try:
-            # Tokenize query
-            query_tokens = self._tokenize(query)
-            if not query_tokens:
-                log_warning("No valid tokens in query", config=self.config)
-                return []
-
-            scores = self.bm25.get_scores(query_tokens)
-
-            results_with_scores = []
-            for i, score in enumerate(scores):
-                if score >= score_threshold:
-                    # Apply metadata filter
-                    if metadata_filter:
-                        doc_metadata = self.document_metadata[i]
-                        if not self._matches_filter(doc_metadata, metadata_filter):
-                            continue
-
-                    search_result = SearchResult(
-                        document_id=self.document_ids[i],
-                        content=self.documents[i],
-                        metadata=self.document_metadata[i],
-                        score=float(score),
-                        search_type="keyword",
-                    )
-                    results_with_scores.append(search_result)
-
-            # Sort by score
-            results_with_scores.sort(key=lambda x: x.score, reverse=True)
-            results = results_with_scores[:k]
-
-            log_debug(f"Keyword search returned {len(results)} results above threshold {score_threshold}", self.config)
-            return results
-
-        except Exception as e:
-            log_warning(f"Keyword search failed: {e}", config=self.config)
+        # Tokenize query
+        query_tokens = self._tokenize(query)
+        if not query_tokens:
+            log_warning("No valid tokens in query", config=self.config)
             return []
+
+        scores = self.bm25.get_scores(query_tokens)
+
+        results_with_scores = []
+        for i, score in enumerate(scores):
+            if score >= score_threshold:
+                # Apply metadata filter
+                if metadata_filter:
+                    doc_metadata = self.document_metadata[i]
+                    if not self._matches_filter(doc_metadata, metadata_filter):
+                        continue
+
+                search_result = SearchResult(
+                    document_id=self.document_ids[i],
+                    content=self.documents[i],
+                    metadata=self.document_metadata[i],
+                    score=float(score),
+                    search_type="keyword",
+                )
+                results_with_scores.append(search_result)
+
+        # Sort by score
+        results_with_scores.sort(key=lambda x: x.score, reverse=True)
+        results = results_with_scores[:k]
+
+        log_debug(f"Keyword search returned {len(results)} results above threshold {score_threshold}", self.config)
+        return results
 
     def _matches_filter(self, metadata: dict[str, Any], filter_dict: dict[str, Any]) -> bool:
         """Check if metadata matches filter criteria."""
@@ -507,56 +490,51 @@ class HybridSearcher:
         else:
             semantic_weight = keyword_weight = 0.5
 
-        try:
-            # Use mmr_fetch_k from config (default 20) to fetch more candidates
-            fetch_k = max(k, self.config.rag.retrieval.mmr_fetch_k)
+        # Use mmr_fetch_k from config (default 20) to fetch more candidates
+        fetch_k = max(k, self.config.rag.retrieval.mmr_fetch_k)
 
-            semantic_results = self.semantic_searcher.search(query=query, k=fetch_k, metadata_filter=metadata_filter)
+        semantic_results = self.semantic_searcher.search(query=query, k=fetch_k, metadata_filter=metadata_filter)
 
-            keyword_results = self.keyword_searcher.search(query=query, k=fetch_k, metadata_filter=metadata_filter)
+        keyword_results = self.keyword_searcher.search(query=query, k=fetch_k, metadata_filter=metadata_filter)
 
-            if trace is not None:
-                trace.retrieved.extend(
-                    {"retriever": "semantic", "document_id": r.document_id, "score": r.score, "rank": i}
-                    for i, r in enumerate(semantic_results)
-                )
-                trace.retrieved.extend(
-                    {"retriever": "keyword", "document_id": r.document_id, "score": r.score, "rank": i}
-                    for i, r in enumerate(keyword_results)
-                )
-
-            # Choose fusion method
-            if fusion_method == "rrf":
-                combined_results = self._reciprocal_rank_fusion(
-                    semantic_results=semantic_results,
-                    keyword_results=keyword_results,
-                    semantic_weight=semantic_weight,
-                    keyword_weight=keyword_weight,
-                )
-            else:  # weighted
-                combined_results = self._weighted_score_fusion(
-                    semantic_results=semantic_results,
-                    keyword_results=keyword_results,
-                    semantic_weight=semantic_weight,
-                    keyword_weight=keyword_weight,
-                )
-
-            final_results = combined_results[:k]
-
-            if trace is not None:
-                trace.fused.extend(
-                    {"document_id": r.document_id, "score": r.score, "search_type": r.search_type} for r in final_results
-                )
-
-            log_debug(
-                f"Hybrid search ({fusion_method}) combined {len(semantic_results)} semantic + {len(keyword_results)} keyword results",
-                self.config,
+        if trace is not None:
+            trace.retrieved.extend(
+                {"retriever": "semantic", "document_id": r.document_id, "score": r.score, "rank": i}
+                for i, r in enumerate(semantic_results)
             )
-            return final_results
+            trace.retrieved.extend(
+                {"retriever": "keyword", "document_id": r.document_id, "score": r.score, "rank": i}
+                for i, r in enumerate(keyword_results)
+            )
 
-        except Exception as e:
-            log_warning(f"Hybrid search failed: {e}", config=self.config)
-            return []
+        # Choose fusion method
+        if fusion_method == "rrf":
+            combined_results = self._reciprocal_rank_fusion(
+                semantic_results=semantic_results,
+                keyword_results=keyword_results,
+                semantic_weight=semantic_weight,
+                keyword_weight=keyword_weight,
+            )
+        else:  # weighted
+            combined_results = self._weighted_score_fusion(
+                semantic_results=semantic_results,
+                keyword_results=keyword_results,
+                semantic_weight=semantic_weight,
+                keyword_weight=keyword_weight,
+            )
+
+        final_results = combined_results[:k]
+
+        if trace is not None:
+            trace.fused.extend(
+                {"document_id": r.document_id, "score": r.score, "search_type": r.search_type} for r in final_results
+            )
+
+        log_debug(
+            f"Hybrid search ({fusion_method}) combined {len(semantic_results)} semantic + {len(keyword_results)} keyword results",
+            self.config,
+        )
+        return final_results
 
     def _reciprocal_rank_fusion(
         self,

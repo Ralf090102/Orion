@@ -111,72 +111,62 @@ class RerankerManager:
 
         self._initialize_model()
 
-        if self.model is None:
-            log_error("Reranker model not available", config=self.config)
-            return documents
-
         top_k = top_k or self.reranker_config.top_k
         log_info(f"Reranking {len(documents)} documents with top_k={top_k}", config=self.config)
 
-        try:
-            # Prepare query-document pairs
-            pairs = [(query, doc.content) for doc in documents]
+        # Prepare query-document pairs
+        pairs = [(query, doc.content) for doc in documents]
 
-            # Batch processing for efficiency
-            batch_size = self.reranker_config.batch_size
-            all_scores = []
+        # Batch processing for efficiency
+        batch_size = self.reranker_config.batch_size
+        all_scores = []
 
-            for i in range(0, len(pairs), batch_size):
-                batch_pairs = pairs[i : i + batch_size]
-                batch_scores = self.model.predict(batch_pairs)
+        for i in range(0, len(pairs), batch_size):
+            batch_pairs = pairs[i : i + batch_size]
+            batch_scores = self.model.predict(batch_pairs)
 
-                # Ensure scores are floats
-                if hasattr(batch_scores, "__iter__") and not isinstance(batch_scores, str):
-                    all_scores.extend([float(score) for score in batch_scores])
-                else:
-                    all_scores.append(float(batch_scores))
+            # Ensure scores are floats
+            if hasattr(batch_scores, "__iter__") and not isinstance(batch_scores, str):
+                all_scores.extend([float(score) for score in batch_scores])
+            else:
+                all_scores.append(float(batch_scores))
 
-            # Create reranked documents with updated scores
-            reranked_docs = []
-            for doc, score in zip(documents, all_scores):
-                reranked_doc = Document(
-                    content=doc.content,
-                    metadata=doc.metadata.copy() if doc.metadata else {},
-                    score=float(score),
-                    doc_id=doc.doc_id,
-                )
-
-                # Add reranking metadata
-                if reranked_doc.metadata is not None:
-                    reranked_doc.metadata["rerank_score"] = float(score)
-                    reranked_doc.metadata["original_score"] = doc.score
-
-                reranked_docs.append(reranked_doc)
-
-            # Filter by score threshold
-            filtered_docs = [doc for doc in reranked_docs if doc.score >= self.reranker_config.score_threshold]
-
-            # Sort by score (highest first)
-            filtered_docs.sort(key=lambda x: x.score, reverse=True)
-
-            # Return top_k results
-            result = filtered_docs[:top_k]
-
-            log_info(
-                f"Reranking complete: {len(result)} documents returned "
-                f"(filtered {len(reranked_docs) - len(filtered_docs)} below threshold {self.reranker_config.score_threshold})",
-                config=self.config,
+        # Create reranked documents with updated scores
+        reranked_docs = []
+        for doc, score in zip(documents, all_scores):
+            reranked_doc = Document(
+                content=doc.content,
+                metadata=doc.metadata.copy() if doc.metadata else {},
+                score=float(score),
+                doc_id=doc.doc_id,
             )
 
-            if result:
-                log_debug(f"Top result score: {result[0].score:.4f}, Bottom result score: {result[-1].score:.4f}", self.config)
+            # Add reranking metadata
+            if reranked_doc.metadata is not None:
+                reranked_doc.metadata["rerank_score"] = float(score)
+                reranked_doc.metadata["original_score"] = doc.score
 
-            return result
+            reranked_docs.append(reranked_doc)
 
-        except Exception as e:
-            log_error(f"Error during reranking: {e}", config=self.config)
-            # Fallback: return original documents sorted by original score
-            return sorted(documents, key=lambda x: x.score, reverse=True)[:top_k]
+        # Filter by score threshold
+        filtered_docs = [doc for doc in reranked_docs if doc.score >= self.reranker_config.score_threshold]
+
+        # Sort by score (highest first)
+        filtered_docs.sort(key=lambda x: x.score, reverse=True)
+
+        # Return top_k results
+        result = filtered_docs[:top_k]
+
+        log_info(
+            f"Reranking complete: {len(result)} documents returned "
+            f"(filtered {len(reranked_docs) - len(filtered_docs)} below threshold {self.reranker_config.score_threshold})",
+            config=self.config,
+        )
+
+        if result:
+            log_debug(f"Top result score: {result[0].score:.4f}, Bottom result score: {result[-1].score:.4f}", self.config)
+
+        return result
 
     def rerank_search_results(
         self,

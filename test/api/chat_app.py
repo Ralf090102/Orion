@@ -60,8 +60,8 @@ def socket(client, chat):
         yield ws
 
 
-def ask(ws, question):
-    ws.send_json({"type": "message", "content": question})
+def ask(ws, question, **options):
+    ws.send_json({"type": "message", "content": question, "data": options})
 
 
 def until(ws, last: str) -> list[dict]:
