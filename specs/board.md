@@ -5,8 +5,8 @@
 | Ticket | Status | Depends on | Wave | Evidence |
 |---|---|---|---|---|
 | 01-backend-checks | done | none | 1 | [below](#01-backend-checks) |
-| 02-address-and-port | building, paused 2026-12-28 | 01 | 2 | [so far](#02-address-and-port) |
-| 03-chats-kept | ready | 02 | 3 | |
+| 02-address-and-port | done | 01 | 2 | [below](#02-address-and-port) |
+| 03-chats-kept | building | 02 | 3 | |
 | 04-chats-apart | ready | 03 | 4 | |
 | 05-stop | ready | 04 | 5 | |
 | 06-documents | ready | 02 | 3 | |
@@ -31,20 +31,12 @@
 - **Tag:** `git ls-remote --tags origin pre-v2` gives `a2dfd52`.
 
 ### 02-address-and-port
-Paused on 2026-12-28, not done.
-
-**Checked, on real API processes with temporary folders** (`pre-v2` on port 8101, v2 on 8100):
-- **Address:** `pre-v2` answers on the PC's own network addresses, v2 only on `127.0.0.1`. `ORION_PORT` is followed.
+2026-12-29. Real API processes with temporary folders (`pre-v2` on port 8101, v2 on 8100), and the real window as `OrionCheck` (`com.orion.check`), with a data folder of its own.
+- **Address:** `pre-v2` answers on the PC's own network addresses, v2 only on `127.0.0.1`. `ORION_PORT` is followed. With `ORION_HOST` set to the network address, it answers there and no longer on `127.0.0.1`.
 - **Websites:** with three foreign `Origin`s, resetting the settings, deleting a chat and the socket all work on `pre-v2`; v2 gives 403 and the chat is still there. Orion's own addresses and no `Origin` work. A foreign `Host` gets 400.
-- **Port:** exit code 98, one line, no database, with another program on `127.0.0.1`, `0.0.0.0` and `::` (Node's default), with and without `ORION_PACKAGED=1`: `test/api/test_port_taken.py`. Windows lets `127.0.0.1` be opened beside a program on `0.0.0.0` even in exclusive mode, so the API first tries every address.
-- **Data folder:** nothing changed in the repo's `data/` and `temp/` during these runs.
+- **Port:** exit code 98, one line, no database, with another program on `127.0.0.1`, `0.0.0.0` and `::` (Node's default), with and without `ORION_PACKAGED=1`: `test/api/test_port_taken.py`. Windows lets `127.0.0.1` be opened beside a program on `0.0.0.0` even in exclusive mode, so the API first tries every address. Three restarts right after a kill, with three open connections each, got the port within 2 seconds.
+- **Window, port taken:** [message](v2/evidence/02-port-taken.png), state `ended`, code 98, no database. The other program, which answers every request, was asked nothing.
+- **Window, another start error** (a file where the chat folder belongs): [message with button](v2/evidence/02-other-error.png), code 3. The button opened the folder with the logs.
+- **Window, normal start:** "Orion is starting…", then [the page](v2/evidence/02-running.png) after 5 seconds, neither message.
+- **Data folder:** nothing changed in the repo's `data/` and `temp/`.
 - 182 tests pass.
-
-**Written, but never compiled or tried:** the window's part, in `frontend/src-tauri/src/`, `+layout.ts`, `+layout.svelte` and `backendUrl.ts`. The type check of the page shows no new error (84).
-
-**Left:**
-1. `cargo check --release` in `frontend/src-tauri`. The first run takes minutes.
-2. A test window with its own identifier (`com.orion.check`, by `tauri build --no-bundle --config <file>`), so that it can't open the user's data folder. `ORION_PORT=8100`, and `VITE_BACKEND_URL` and `VITE_BACKEND_WS` at build time. Then the three window checks of the eval, over the debugging port.
-3. In that window: `isTauri()` in `frontend/src/lib/tauri.ts` looks for `window.__TAURI__`, which `tauri.conf.json` doesn't switch on. If it is false there, the service buttons, the folder picker and the update check of the settings never show. That file isn't in this ticket: to the backlog, or ask.
-4. `ORION_HOST` is followed, and a restart right after a kill with an open connection gets the port.
-5. `README.md`: the address, `ORION_HOST` and `ORION_PORT`.

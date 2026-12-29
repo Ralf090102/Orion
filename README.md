@@ -104,6 +104,8 @@ pip install -r requirements.txt
 python -m backend.app
 ```
 
+The backend listens on `http://127.0.0.1:8000`, for this PC only, and refuses changes that another website sends. If another program has the port, it stops with a message and exit code 98.
+
 ### GPU Acceleration (Recommended)
 
 ```bash
@@ -160,6 +162,11 @@ This downloads the official Python embeddable package into `python-runtime/` (gi
 Configuration is managed through environment variables or `src/utilities/config.py`:
 
 ```bash
+# Address of the backend, for tests. It has no login: another host opens it to the network.
+# The pages look for it on port 8000, unless they are built with VITE_BACKEND_URL and VITE_BACKEND_WS.
+ORION_HOST=127.0.0.1
+ORION_PORT=8000
+
 # Core settings
 ORION_GPU_ENABLED=true
 ORION_KNOWLEDGE_BASE_PATHS=./documents,./notes

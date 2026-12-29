@@ -16,6 +16,7 @@
 - What Chroma leaves in its files after a delete, if ticket 06 finds something.
 - Starting Ollama from Orion. Why: the message may be enough.
 - The "VM" mode of `scripts/full_stack.*`, which serves Orion to other PCs. Ticket 02 refuses those by their `Host` and `Origin`. Remove the mode, or give it a login.
+- `isTauri()` in `frontend/src/lib/tauri.ts` is false in the real window (checked 2026-12-29), so the start, stop and logs buttons of the settings, the folder picker, the notifications and the update check have never worked there. The fix is one line, but it also switches on updates that install themselves at the start. Why: that is a decision for the user.
 
 ## From before
 - A "why this answer" panel that reads the `QueryTrace`.
