@@ -7,6 +7,9 @@ from typing import Any
 
 from src.utilities.utils import log_error
 
+# The same as in frontend/src-tauri/tauri.conf.json, Cargo.toml and package.json (test_version.py)
+VERSION = "0.2.0"
+
 # Disable HuggingFace symlink warnings on Windows
 os.environ["HF_HUB_DISABLE_SYMLINKS_WARNING"] = "1"
 
@@ -1033,7 +1036,7 @@ class OrionConfig(BaseConfig):
     tts: TTSConfig = field(default_factory=TTSConfig)
     qwen3: Qwen3Config = field(default_factory=Qwen3Config)
     conversation_mode: ConversationModeConfig = field(default_factory=ConversationModeConfig)
-    version: str = "1.0.0"
+    version: str = VERSION
 
     @classmethod
     def from_env(cls) -> "OrionConfig":
@@ -1048,7 +1051,7 @@ class OrionConfig(BaseConfig):
             tts=TTSConfig.from_env(),
             qwen3=Qwen3Config.from_env(),
             conversation_mode=ConversationModeConfig.from_env(),
-            version=get_env_str("ORION_VERSION", "1.0.0"),
+            version=get_env_str("ORION_VERSION", VERSION),
         )
         config.validate()
         return config

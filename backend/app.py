@@ -23,6 +23,7 @@ from uvicorn.supervisors import ChangeReload
 
 from backend.dependencies import cleanup_resources, initialize_resources, warm_up_retriever_background
 from backend.metrics import metrics_collector
+from src.utilities.config import VERSION
 
 # On Windows, stdout/stderr only get UTF-8 automatically when attached to a
 # real console. When this process is piped instead -- e.g. Tauri's sidecar
@@ -98,7 +99,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="Orion RAG Assistant API",
     description="Backend API for Orion - Local RAG Assistant with chat capabilities",
-    version="1.0.0",
+    version=VERSION,
     lifespan=lifespan,
     docs_url="/docs",
     redoc_url="/redoc",
@@ -209,7 +210,7 @@ async def root():
     """
     return {
         "name": "Orion RAG Assistant API",
-        "version": "1.0.0",
+        "version": VERSION,
         "status": "running",
         "docs": "/docs",
         "redoc": "/redoc",

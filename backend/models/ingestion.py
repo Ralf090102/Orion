@@ -326,7 +326,7 @@ class StatusResponse(BaseModel):
         json_schema_extra = {
             "example": {
                 "status": "healthy",
-                "version": "1.0.0",
+                "version": "0.2.0",
                 "knowledge_base": {
                     "total_chunks": 1523,
                     "unique_files": 42,

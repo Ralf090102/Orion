@@ -20,7 +20,7 @@ from backend.models.ingestion import (
 from src.core.ingest import get_supported_formats
 from src.core.llm import OllamaNotReadyError, check_ollama_connection, require_model
 from src.retrieval.vector_store import create_vector_store
-from src.utilities.config import OrionConfig
+from src.utilities.config import VERSION, OrionConfig
 
 logger = logging.getLogger(__name__)
 
@@ -44,7 +44,7 @@ async def health_check():
     return {
         "status": "healthy",
         "service": "orion-backend-api",
-        "version": "1.0.0",
+        "version": VERSION,
     }
 
 

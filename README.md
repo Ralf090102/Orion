@@ -3,10 +3,26 @@
 A fully local RAG (Retrieval-Augmented Generation) assistant with a modern chat interface, voice synthesis, and real-time knowledge base monitoring. Built for privacy-first personal knowledge management.
 
 ![Status](https://img.shields.io/badge/status-active%20development-blue)
-![Python](https://img.shields.io/badge/python-3.10+-green)
+![Python](https://img.shields.io/badge/python-3.12+-green)
 ![License](https://img.shields.io/badge/license-MIT-orange)
 
 <img width="1919" height="1028" alt="image" src="https://github.com/user-attachments/assets/4604a344-fabd-40e4-8376-9df9b4dc20fc" />
+
+---
+
+## What's new in 0.2.0
+
+- **Your documents:** the settings have a list of them. Remove one, or add an edited file again and it replaces the old version. A document whose file is gone stays, marked "File not found".
+- **Ingestion:** the report names each file that failed, and why. Tables in Word are read, and files in UTF-16 and older encodings. The app stays usable meanwhile.
+- **Answers say what they rest on:** "Not from your documents" when nothing in them fits, and a search that failed is no longer shown as an empty one.
+- **Chats** are kept until you delete them, and a deleted chat leaves nothing in the file. An answer always lands in the chat it was asked in, also when you are in another one by then.
+- **Stop** ends the answer in Ollama too, and keeps what was written. Retry and Edit work on the last question.
+- **Settings** are saved when you press Save, and are still there after a restart.
+- **Ollama off, or the model missing:** the page says so, and the question stays in the box.
+- **Start:** each model is loaded once, and after the first start Orion needs no internet.
+- **Safety:** the backend listens on this PC only, and refuses changes that another website sends.
+
+Documents that were added with an older version should be added again once: the text is now cut and cleaned more carefully.
 
 ---
 
@@ -50,7 +66,7 @@ Orion consists of four main components:
 - **SQLite Embedding Cache**: Fast cached lookups with 10-100x improvement over file-based caching
 
 ### Document Processing
-- **30+ File Formats**: PDF, DOCX, TXT, MD, JSON, CSV, YAML, XML, HTML, and source code files
+- **30+ File Formats**: PDF, DOCX, PPTX, XLSX, RTF, TXT, MD, JSON, CSV, YAML, XML, HTML, and source code files
 - **Intelligent Chunking**: Recursive text splitting with configurable overlap
 - **Automatic Deduplication**: Hash-based and similarity-based duplicate detection
 
@@ -81,9 +97,9 @@ Orion consists of four main components:
 ## Installation
 
 ### Prerequisites
-- Python 3.10+
+- Python 3.12+
 - [Ollama](https://ollama.ai) for local LLM inference
-- Node.js 18+ (for frontend development)
+- Node.js 20+ (for frontend development)
 
 ### Quick Start
 
@@ -183,10 +199,6 @@ ORION_RETRIEVAL_MMR_FETCH_K=20         # candidates the reranker picks them from
 ORION_RETRIEVAL_ENABLE_RERANKING=true
 ORION_RETRIEVAL_ENABLE_MMR=false
 ORION_RERANKER_SCORE_THRESHOLD=-3.0    # a logit, about -11 to 11, not 0-1
-
-# TTS settings
-ORION_TTS_PROVIDER=piper
-ORION_TTS_DEFAULT_VOICE=en_US-amy-medium
 ```
 
 The command line (`run.py`) reads neither the saved settings nor most of the variables. It uses the defaults in `config.py`.
@@ -195,41 +207,71 @@ The command line (`run.py`) reads neither the saved settings nor most of the var
 
 ## Usage
 
-### Ingesting Documents
+In the app: **Settings → Document Ingestion** adds files and folders, follows a folder for changes ("Auto-Ingestion"), and lists what is in it ("Your Documents"). Then ask in the chat.
 
-```python
-from src.core.ingest import IngestionPipeline
+From the command line, on `./data` of the folder it is started in, not on the documents of the installed app:
 
-pipeline = IngestionPipeline()
-stats = pipeline.ingest_knowledge_base("./documents")
-
-print(f"Processed {stats.successful_files}/{stats.total_files} files")
-print(f"Generated {stats.total_chunks} chunks")
+```powershell
+.venv\Scripts\python.exe run.py ingest "D:\Notes"       # --watch keeps following its changes
+.venv\Scripts\python.exe run.py query "When does the bakery open?"
+.venv\Scripts\python.exe run.py ask "When does the bakery open?"
 ```
 
-### Querying the Knowledge Base
+---
 
-```python
-from src.retrieval.retriever import Retriever
+## Testing Orion from outside
 
-retriever = Retriever()
-results = retriever.retrieve("How does the authentication system work?", k=5)
+For a program that checks Orion, such as an evaluation of its answers. Everything goes over HTTP, to a copy with a folder and a port of its own, so your chats and documents aren't touched. The commands are for PowerShell, from the repository's folder.
 
-for result in results:
-    print(f"[{result.score:.2f}] {result.content[:200]}...")
+**1. Start it** in a terminal of its own. Ctrl+C ends it.
+
+```powershell
+$env:ORION_DATA_DIR = "$env:TEMP\orion-test"
+$env:ORION_PORT = "8100"
+.venv\Scripts\python.exe -m backend.app
 ```
 
-### Starting the Watchdog
+**2. In a second terminal,** see that it is on the test folder, and wait until the models are loaded. The path must be in `orion-test`:
 
-```python
-from src.core.ingest import ingest_with_watchdog
-
-pipeline, watcher = ingest_with_watchdog(["./documents", "./notes"])
-# Files are now automatically ingested when added or modified
-
-# To stop
-watcher.stop()
+```powershell
+$orion = "http://127.0.0.1:8100"
+Invoke-RestMethod "$orion/api/settings/vectorstore" | Format-List persist_directory
+Invoke-RestMethod "$orion/api/ready" | Format-List
 ```
+
+`models` goes from `loading` to `ready`, or to `failed` with the reason in `models_error`. `ollama` (`running`, `off`) and `model` (`installed`, `missing`) say whether a question can be answered. Search needs neither.
+
+**3. Ingest, search, ask, list, delete:**
+
+```powershell
+function Send($path, $body) {
+    $json = [Text.Encoding]::UTF8.GetBytes(($body | ConvertTo-Json))
+    Invoke-RestMethod "$orion$path" -Method Post -ContentType "application/json" -Body $json
+}
+
+# A folder or one file. "stats" has the counts, and "failures" with a reason for each file that failed
+New-Item -ItemType Directory -Force "$env:TEMP\orion-docs" | Out-Null
+"The bakery on Mill Street opens at seven." | Set-Content "$env:TEMP\orion-docs\bakery.txt" -Encoding utf8
+(Send "/api/ingest" @{ path = "$env:TEMP\orion-docs" }).stats | Format-List
+
+# Search alone. "results" is empty when nothing fits
+(Send "/api/query" @{ query = "When does the bakery open?"; k = 5 }).results | Format-List content, score
+
+# An answer from Ollama. "grounding" is documents, none, empty or failed
+Send "/api/ask" @{ query = "When does the bakery open?" } | Format-List answer, grounding, grounded
+
+# What is in the index, and removing one document. The file stays
+$documents = (Invoke-RestMethod "$orion/api/documents").documents
+$documents | Format-Table name, passages, on_disk
+Invoke-RestMethod "$orion/api/documents/$($documents[0].id)" -Method Delete | Format-List
+```
+
+Good to know:
+
+- `/api/ask/stream` sends the same answer word by word. All endpoints are described at `http://127.0.0.1:8100/docs`.
+- With Ollama off or the model missing, a question gets status 503 with `ollama_off` or `model_missing` in `detail.code`. A search in an empty index gets status 400.
+- The copy starts with the default settings. Change them with environment variables (see [Configuration](#configuration)) or `PUT /api/settings`, which saves them in the test folder.
+- **`run.py` knows neither variable.** It works on `./data` of the folder it is started in, so don't use it on a copy.
 
 ---
 
@@ -256,15 +298,14 @@ Orion/
 
 ---
 
-## Testing
+## Tests
 
 ```bash
-# Run the backend test suite (must use the project's own .venv --
-# system Python is missing dependencies like soundfile)
-.venv\Scripts\python.exe -m pytest test/ -v
+# With the project's own .venv: another Python lacks some packages
+.venv\Scripts\python.exe -m pytest test/unit test/api
 ```
 
-Tests use FastAPI's `dependency_overrides` to fake out the ML stack (retriever, generator, session manager), so they run in seconds without needing Ollama or ChromaDB. See `test/conftest.py` for the fixtures.
+They need no Ollama, no internet and no models, and take one to two minutes. The language model and the search models are stand-ins, set in `test/conftest.py`; the index is a real one in a temporary folder.
 
 ---
 
@@ -299,8 +340,8 @@ sqlite3 "%APPDATA%\com.orion.app\chat-data\sessions.db" \
 ```
 
 **Retention & redaction**: both log files rotate (bounded to roughly 20MB
-and 60MB respectively) but are never redacted, and `query_traces` rows are
-never pruned. This is a deliberate choice, not an oversight: Orion is a
+and 60MB respectively) but are never redacted. `query_traces` rows stay as long
+as their chat, and are deleted with it. This is a deliberate choice, not an oversight: Orion is a
 single-user, single-machine, fully local tool with no cloud sync or
 telemetry, and the whole point of the trace is to show exactly what
 retrieved chunk and prompt content the LLM actually saw -- the only reader
