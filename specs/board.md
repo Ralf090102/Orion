@@ -11,7 +11,7 @@
 | 05-stop | done | 04 | 5 | [below](#05-stop) |
 | 06-documents | done | 02 | 3 | [below](#06-documents) |
 | 07-ingestion-report | done | 06 | 4 | [below](#07-ingestion-report) |
-| 08-cleaner-text | ready | 07 | 5 | |
+| 08-cleaner-text | done | 07 | 5 | [below](#08-cleaner-text) |
 | 09-nothing-found | ready | 05, 08 | 6 | |
 | 10-settings | ready | 07, 09 | 7 | |
 | 11-models-once | ready | 10 | 8 | |
@@ -98,3 +98,12 @@
 - **Command line,** `run.py ingest` in a temporary folder: the same numbers and reasons, and it ends with an error if no file got in.
 - **Found by these checks:** at random, one file in a folder failed with `KeyError: '…CollectionGetEvent0'`. Chroma counts its calls for its usage statistics, also with those turned off, and not safely with several threads. Orion now gives it a class that counts nothing.
 - **The tests notice:** 25 rules broken one at a time, a test fails each time. `test/unit/test_files_get_in.py`, `test/api/test_ingest_report.py`, `test/api/test_app_stays_usable.py`. 330 tests pass. 82 type errors in the frontend (84 before).
+
+### 08-cleaner-text
+2026-12-29. The numbers: [retrieval.md](v2/evidence/retrieval.md).
+- **Search:** found 66 of 84 (58 before), silent 18 of 24 (19 before), the right passage among the candidates for 82 (71 before). Counted by Lyra, and the same by a script without it.
+- **Text:** 88 words and names come out of the cleaner unchanged, a bullet list, a piece of Python and headings keep their lines. **Nothing lost:** 200 generated texts, every word in a passage and in its place. Both fail with the old cleaner and splitter. `test/unit/test_cleaner_text.py`.
+- **Test documents:** 0 of 15,014 words in no passage, all 84 quotes in the index.
+- **Built twice** with `scripts/build_test_index.py`: the same 276 passages, ids and texts. The old index is kept in `data/chroma-data-pre-v2`, byte for byte.
+- **Git** ignores `data/test-docs/` and `data/chroma-data-pre-v2` by a rule each (`git check-ignore -v`), and no question or quote is in the diff.
+- **The tests notice:** 8 rules broken one at a time, a test fails each time. 347 tests pass.

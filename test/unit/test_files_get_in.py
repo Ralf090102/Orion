@@ -142,8 +142,8 @@ def test_the_tables_of_a_word_file_are_read_in_their_place(folder, ingest, texts
     document.save(folder / "prices.docx")
     ingest(folder)
 
-    text = " ".join(texts()["prices.docx"])
-    assert "Prices of the harbour: Boat | Size | Euros Rowing boat | small" in text
+    text = "\n".join(texts()["prices.docx"])
+    assert "Prices of the harbour:\nBoat | Size | Euros\nRowing boat | small" in text
     assert "length | three metres" in text
     assert text.count("All with taxes") == 1
     assert text.index("All with taxes") < text.index("Ask the harbour master.")

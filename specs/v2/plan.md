@@ -82,3 +82,5 @@ The numbers R1 to R16 in the tickets are the rows of that review.
 - 2026-12-29, 07: JSON with mistakes or comments is read as text, and its letters are no longer written as `\u00e9`.
 - 2026-12-29, 07: with several paths, a wrong one no longer ends the ingest: the others are tried, and each has its own report. The page asked for the tasks every 2 seconds even after it was left; that ends now.
 - 2026-12-29, 07: `test/api/test_documents.py` is now `test_documents_api.py`. GitHub runs both test folders in one go, where two files of the same name clash. That failed the run of ticket 06, and was hidden here by running the folders separately.
+- 2026-12-29, 08: the cleaner leaves a little more alone than the ticket lists, for the same reason: `../src` became `.../src`, `??` became `?`, and "a .NET app" became "a.NET app".
+- 2026-12-29, 08: the results named `v2-…` are in a copy of Lyra's home, since the real one stays as it is. Saving `v2-ends` there is for the user to decide at the end.

@@ -52,6 +52,8 @@ test-results/
 # Local data
 data/chat-data
 data/chroma-data
+data/chroma-data-pre-v2
+data/test-docs/
 *.db
 *.sqlite
 

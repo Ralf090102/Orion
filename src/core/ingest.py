@@ -546,61 +546,14 @@ class TextPreprocessor:
         self.preprocessing_config = self.config.rag.preprocessing
 
     def normalize_text(self, text: str) -> str:
-        """
-        Normalize text by cleaning and standardizing format.
-
-        Args:
-            text: Raw text to normalize
-
-        Returns:
-            Normalized text
-        """
-        if not text or not text.strip():
-            return ""
-
-        # Fix missing spaces
-        text = self._fix_missing_spaces(text)
-
-        # Remove excessive whitespace and normalize line endings
-        text = re.sub(r"\s+", " ", text.strip())
-
-        # Remove control characters but keep most printable characters
-        text = re.sub(r"[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]", "", text)
-
-        # Normalize common text patterns
-        text = re.sub(r"\.{2,}", "...", text)
-        text = re.sub(r"\?{2,}", "?", text)
-        text = re.sub(r"\!{2,}", "!", text)
-
-        # Remove redundant spaces around punctuation
-        text = re.sub(r"\s+([\.,:;!?])", r"\1", text)
-        text = re.sub(r"([\.,:;!?])\s+", r"\1 ", text)
-
-        # Normalize quotes
-        text = re.sub(r'[""]', '"', text)
-        text = re.sub(r"[''']", "'", text)
-
-        return text.strip()
-
-    def _fix_missing_spaces(self, text: str) -> str:
-        """Fix missing spaces in PDF-extracted text using pattern recognition"""
-        # Basic camelCase detection
-        text = re.sub(r"([a-z])([A-Z])", r"\1 \2", text)
-
-        # Numbers and letters
-        text = re.sub(r"([a-zA-Z])(\d)", r"\1 \2", text)
-        text = re.sub(r"(\d)([a-zA-Z])", r"\1 \2", text)
-
-        # Common word boundaries
-        text = re.sub(r"\bof([a-z]{3,})", r"of \1", text)
-        text = re.sub(r"\bin([a-z]{3,})", r"in \1", text)
-        text = re.sub(r"\bthe([a-z]{3,})", r"the \1", text)
-        text = re.sub(r"\band([a-z]{3,})", r"and \1", text)
-
-        # Clean up double spaces
-        text = re.sub(r"\s+", " ", text)
-
-        return text
+        """Take out what only takes up room. Words, lines and indentation stay as they are."""
+        text = re.sub(r"\r\n?|[\x0B\x0C\x1C-\x1E\x85\u2028\u2029]", "\n", text)  # every way to end a line
+        text = re.sub(r"[\x00-\x08\x0E-\x1F\x7F]", "", text)  # control characters
+        text = re.sub(r"(?<=\S)[^\S\n]+", " ", text)
+        text = re.sub(r" ([.,:;!?])(?=\s|$)", r"\1", text)
+        text = re.sub(r"\.{4,}", "...", text)  # from a page number to its chapter
+        text = "\n".join(line.rstrip() for line in text.split("\n"))
+        return re.sub(r"\n{3,}", "\n\n", text).strip()
 
     def deduplicate_documents(self, documents: list[Document]) -> list[Document]:
         """Leave out a page that is the same as one before it"""
@@ -667,7 +620,7 @@ class TextChunker:
             return self._chunk_recursive(documents)
 
     def _chunk_recursive(self, documents: list[Document]) -> list[Document]:
-        """Chunk using recursive character splitter"""
+        """Chunk using recursive character splitter. Every word is in at least one passage."""
         from langchain_core.documents import Document
         from langchain_text_splitters import RecursiveCharacterTextSplitter
 
@@ -676,51 +629,25 @@ class TextChunker:
             chunk_overlap=self.chunking_config.chunk_overlap,
             length_function=len,
             separators=["\n\n", "\n", ". ", " ", ""],
+            keep_separator="end",
+            add_start_index=True,
         )
 
         chunked_docs = []
         for doc in documents:
-            chunks = splitter.split_text(doc.page_content)
+            chunks = splitter.create_documents([doc.page_content])
+
+            # A short last one says too little by itself, so the one before it goes on to the end
+            if len(chunks) > 1 and len(chunks[-1].page_content) < self.chunking_config.min_chunk_size:
+                chunks.pop()
+                chunks[-1].page_content = doc.page_content[chunks[-1].metadata["start_index"] :]
 
             for i, chunk in enumerate(chunks):
-                # Clean chunk boundaries
-                chunk = self._clean_chunk_boundaries(chunk)
-
-                # Of a text in several parts, a short last one is left out
-                is_last = 0 < i == len(chunks) - 1
-                if not chunk or (is_last and len(chunk) < self.chunking_config.min_chunk_size):
-                    continue
-
-                # Create new document with chunk
-                chunk_metadata = doc.metadata.copy()
-                chunk_metadata["chunk_index"] = i
-                chunk_metadata["chunk_count"] = len(chunks)
-
-                chunked_docs.append(Document(page_content=chunk, metadata=chunk_metadata))
+                metadata = {**doc.metadata, "chunk_index": i, "chunk_count": len(chunks)}
+                chunked_docs.append(Document(page_content=chunk.page_content, metadata=metadata))
 
         log_info(f"Recursive chunking: {len(documents)} docs -> {len(chunked_docs)} chunks", self.config)
         return chunked_docs
-
-    def _clean_chunk_boundaries(self, text: str) -> str:
-        """Clean chunk boundaries to avoid mid-word splits"""
-        text = text.strip()
-
-        # Remove leading punctuation
-        text = re.sub(r"^[^\w\s]+", "", text)
-
-        # Remove trailing incomplete sentences
-        if not text.endswith((".", "!", "?", ":", ";")):
-            last_punct = max(
-                text.rfind("."),
-                text.rfind("!"),
-                text.rfind("?"),
-                text.rfind(":"),
-                text.rfind(";"),
-            )
-            if last_punct > len(text) * 0.7:  # Keep if punctuation is in last 30%
-                text = text[: last_punct + 1]
-
-        return text.strip()
 
     def _chunk_semantic(self, documents: list[Document]) -> list[Document]:
         """Semantic chunking (placeholder for future implementation)"""
