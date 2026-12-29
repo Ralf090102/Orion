@@ -5,7 +5,7 @@ from typing import Any
 
 from src.core.llm import OllamaClient
 from src.generation.context_preparer import ContextPreparer, PreparedContext
-from src.generation.prompt_builder import PromptBuilder
+from src.generation.prompt_builder import ConversationMessage, PromptBuilder
 from src.generation.query_classifier import QueryClassifier
 from src.generation.trace import QueryTrace
 from src.retrieval.retriever import OrionRetriever
@@ -268,11 +268,13 @@ class AnswerGenerator:
         temperature: float | None = None,
         voice_mode: bool = False,
         request_id: str | None = None,
+        history: list[ConversationMessage] | None = None,
     ) -> GenerationResult:
         """
         Generate a conversational chat response.
 
-        This is the stateful mode with conversation history.
+        This is the mode with conversation history. With a session, the history is
+        what the session holds, and the message is saved before anything else.
         RAG retrieval is triggered based on rag_trigger_mode setting or rag_mode parameter.
 
         Args:
@@ -292,6 +294,7 @@ class AnswerGenerator:
                 downstream. Reused as the persisted assistant message's id
                 (see SessionManager.add_message's message_id param) and as
                 the key of the QueryTrace this call assembles and persists.
+            history: The conversation so far, for callers without a session
 
         Returns:
             GenerationResult with answer and optional sources
@@ -303,28 +306,20 @@ class AnswerGenerator:
         overall_start = time.time()
         timing = TimingBreakdown()
 
-        # Load conversation history from session if provided
+        # The question is saved at once, so that it isn't lost with a failed or cut-off answer
         if session_manager and session_id:
-            conversation_messages = session_manager.get_messages(session_id)
-            # Update prompt builder with session history
-            self.prompt_builder.conversation_history = conversation_messages
-            logger.debug(f"Loaded {len(conversation_messages)} messages from session {session_id}")
+            history = session_manager.get_messages(session_id)
+            session_manager.add_message(session_id=session_id, role="user", content=message, tokens=len(message) // 4)
+            logger.debug(f"Loaded {len(history)} messages from session {session_id}")
+        history = history or []
 
         # Classify query type
         classification = self.query_classifier.classify(message)
 
         # Determine if RAG retrieval is needed
-        # Use rag_mode parameter if provided, otherwise use config setting
-        if rag_mode:
-            # Temporarily override config for this request
-            original_rag_mode = self.generation_config.rag_trigger_mode
-            self.generation_config.rag_trigger_mode = rag_mode
-            should_retrieve = self.prompt_builder.should_retrieve_rag(message)
-            self.generation_config.rag_trigger_mode = original_rag_mode
-        else:
-            should_retrieve = self.prompt_builder.should_retrieve_rag(message)
-
-        logger.debug(f"RAG retrieval needed: {should_retrieve} (mode={rag_mode or self.generation_config.rag_trigger_mode})")
+        rag_mode = rag_mode or self.generation_config.rag_trigger_mode
+        should_retrieve = self.prompt_builder.should_retrieve_rag(message, rag_mode)
+        logger.debug(f"RAG retrieval needed: {should_retrieve} (mode={rag_mode})")
 
         prepared_contexts = []
         search_results = []
@@ -396,6 +391,7 @@ class AnswerGenerator:
             prompt_components = self.prompt_builder.build_chat_prompt(
                 query=message,
                 contexts=prepared_contexts if prepared_contexts else None,
+                history=history,
                 voice_mode=voice_mode,
             )
             timing.prompt_building_time = time.time() - prompt_start
@@ -413,12 +409,6 @@ class AnswerGenerator:
             if session_manager and session_id:
                 session_manager.add_message(
                     session_id=session_id,
-                    role="user",
-                    content=message,
-                    tokens=len(message) // 4,
-                )
-                session_manager.add_message(
-                    session_id=session_id,
                     role="assistant",
                     content=error_answer,
                     tokens=len(error_answer) // 4,
@@ -428,7 +418,7 @@ class AnswerGenerator:
                     metadata={"error": str(e), "prompt_building_failed": True, "request_id": request_id},
                     message_id=request_id,
                 )
-                logger.debug(f"Stored failed-generation messages in session {session_id}")
+                logger.debug(f"Stored the failed answer in session {session_id}")
 
                 # Retrieval (if it ran) already succeeded by this point -- the
                 # trace still has real retrieval/context data worth
@@ -501,12 +491,6 @@ class AnswerGenerator:
             if session_manager and session_id:
                 session_manager.add_message(
                     session_id=session_id,
-                    role="user",
-                    content=message,
-                    tokens=len(message) // 4,
-                )
-                session_manager.add_message(
-                    session_id=session_id,
                     role="assistant",
                     content=error_answer,
                     tokens=len(error_answer) // 4,
@@ -516,7 +500,7 @@ class AnswerGenerator:
                     metadata={"error": str(e), "llm_generation_failed": True, "request_id": request_id},
                     message_id=request_id,
                 )
-                logger.debug(f"Stored failed-generation messages in session {session_id}")
+                logger.debug(f"Stored the failed answer in session {session_id}")
 
                 # Retrieval (if it ran) already succeeded by this point -- the
                 # LLM call is what failed -- so the trace still has real
@@ -545,7 +529,6 @@ class AnswerGenerator:
         answer = response.get("message", {}).get("content", "").strip()
 
         # Estimate token counts (simple approximation: ~4 chars per token)
-        user_tokens = len(message) // 4
         assistant_tokens = len(answer) // 4
 
         # Format sources if RAG was used
@@ -563,7 +546,7 @@ class AnswerGenerator:
             "rag_retrieval_triggered": should_retrieve,
             "rag_retrieval_failed": rag_retrieval_failed,
             "num_contexts_used": len(prepared_contexts),
-            "conversation_turns": len(self.prompt_builder.conversation_history) // 2,
+            "conversation_turns": len(history) // 2,
             "total_tokens": prompt_components.total_tokens,
             "llm_model": self.config.rag.llm.model,
         }
@@ -578,16 +561,8 @@ class AnswerGenerator:
         trace.model = self.config.rag.llm.model
         trace.timing = asdict(timing)
 
-        # Store messages in session if session_manager provided
+        # Store the answer in session if session_manager provided
         if session_manager and session_id:
-            # Store user message
-            session_manager.add_message(
-                session_id=session_id,
-                role="user",
-                content=message,
-                tokens=user_tokens,
-            )
-
             # Store assistant message with metadata. Reuses request_id as
             # this message's id (see SessionManager.add_message) -- one
             # request = one chat turn = exactly one assistant message row,
@@ -607,12 +582,8 @@ class AnswerGenerator:
                 sources=sources if should_retrieve and sources else None,
                 message_id=request_id,
             )
-            logger.debug(f"Stored messages in session {session_id}")
+            logger.debug(f"Stored the answer in session {session_id}")
             session_manager.save_query_trace(trace)
-        else:
-            # Fallback to prompt builder history (old behavior)
-            self.prompt_builder.add_to_history(role="user", content=message)
-            self.prompt_builder.add_to_history(role="assistant", content=answer)
 
         logger.info("Chat response generated successfully")
 
@@ -646,20 +617,6 @@ class AnswerGenerator:
             return self.generate_chat_response(query, **kwargs)
         else:
             raise ValueError(f"Invalid generation mode: {mode}. Must be 'rag' or 'chat'")
-
-    def clear_conversation(self) -> None:
-        """Clear conversation history (for chat mode)."""
-        self.prompt_builder.clear_history()
-        logger.info("Conversation history cleared")
-
-    def get_conversation_summary(self) -> dict[str, Any]:
-        """
-        Get summary of current conversation.
-
-        Returns:
-            Dictionary with conversation statistics
-        """
-        return self.prompt_builder.get_history_summary()
 
     def _extract_citations(self, text: str) -> list[int]:
         """

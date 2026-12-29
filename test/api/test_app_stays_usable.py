@@ -1,0 +1,73 @@
+"""While one request waits for the model or the search, the others are answered.
+
+The fakes hold the request until the test lets it go, or for 3 seconds. On the event loop itself,
+/health would come back only after that.
+"""
+
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+import pytest
+
+from backend.dependencies import (
+    get_generator_dependency,
+    get_retriever_dependency,
+    get_session_manager_dependency,
+)
+from src.generation.generate import GenerationResult
+from src.generation.session_manager import SessionManager
+from src.utilities.config import TimingBreakdown
+
+pytestmark = pytest.mark.unit
+
+
+class Held:
+    def __init__(self):
+        self.at_work, self.let_go = threading.Event(), threading.Event()
+
+    def _hold(self):
+        self.at_work.set()
+        self.let_go.wait(3)
+
+    def query(self, **_):
+        self._hold()
+        return [], TimingBreakdown()
+
+    def generate_rag_response(self, **_):
+        self._hold()
+        return GenerationResult("answer", [], "factual", "rag", {}, True, TimingBreakdown())
+
+    def generate_chat_response(self, **_):
+        self._hold()
+        return GenerationResult("answer", [], "factual", "chat", {}, False, TimingBreakdown())
+
+
+@pytest.mark.parametrize(
+    ("path", "body"),
+    [
+        ("/api/chat/sessions/s1/message", {"message": "one"}),
+        ("/api/ask", {"query": "one"}),
+        ("/api/ask/stream", {"query": "one"}),
+        ("/api/query", {"query": "one"}),
+    ],
+)
+def test_health_answers_meanwhile(client, path, body):
+    held, chats = Held(), SessionManager()
+    chats.create_session(session_id="s1")
+    client.app.dependency_overrides[get_generator_dependency] = lambda: held
+    client.app.dependency_overrides[get_retriever_dependency] = lambda: held
+    client.app.dependency_overrides[get_session_manager_dependency] = lambda: chats
+
+    with ThreadPoolExecutor(1) as thread:
+        slow = thread.submit(client.post, path, json=body)
+        assert held.at_work.wait(5)
+        start = time.monotonic()
+        assert client.get("/health").status_code == 200
+        waited = time.monotonic() - start
+        still_at_work = not slow.done()
+        held.let_go.set()
+        assert slow.result().status_code == 200
+
+    assert still_at_work
+    assert waited < 0.2

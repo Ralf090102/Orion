@@ -13,7 +13,9 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from datetime import datetime
+from functools import wraps
 from pathlib import Path
+from threading import RLock
 from typing import TYPE_CHECKING, Any
 
 from src.generation.prompt_builder import ConversationMessage
@@ -22,6 +24,20 @@ if TYPE_CHECKING:
     from src.generation.trace import QueryTrace
 
 logger = logging.getLogger(__name__)
+
+
+def _one_at_a_time(method):
+    """
+    Several chats answer at once, each in a thread of its own, and a title is made beside the next
+    answer. Without this, a chat that is loaded again between the steps of a change loses messages.
+    """
+
+    @wraps(method)
+    def locked(self, *args, **kwargs):
+        with self._lock:
+            return method(self, *args, **kwargs)
+
+    return locked
 
 
 @dataclass
@@ -70,6 +86,7 @@ class SessionManager:
         self.persist_to_disk = persist_to_disk
         self.storage_dir = storage_dir or Path("./data/chat-data")
         self.sessions: dict[str, ChatSession] = {}
+        self._lock = RLock()
         self.db_path: Path | None = None
 
         if self.persist_to_disk:
@@ -241,6 +258,7 @@ class SessionManager:
         except sqlite3.Error as e:
             logger.warning(f"The chat database is rewritten at the next start: {e}")
 
+    @_one_at_a_time
     def create_session(
         self,
         session_id: str | None = None,
@@ -293,6 +311,7 @@ class SessionManager:
         logger.info(f"Created session: {session_id} (user={user}, topic={topic})")
         return session_id
 
+    @_one_at_a_time
     def get_session(self, session_id: str, reload_from_db: bool = False) -> ChatSession | None:
         """
         Retrieve a session by ID.
@@ -323,6 +342,7 @@ class SessionManager:
 
         return session
 
+    @_one_at_a_time
     def invalidate_cache(self, session_id: str) -> None:
         """
         Remove a session from the in-memory cache.
@@ -353,6 +373,7 @@ class SessionManager:
         """
         return self.get_session(session_id, reload_from_db=True)
 
+    @_one_at_a_time
     def delete_last_messages(self, session_id: str, count: int = 2) -> bool:
         """
         Delete the last N messages from a session (for retry functionality).
@@ -415,6 +436,7 @@ class SessionManager:
         logger.info(f"Deleted last {count} messages from session {session_id}")
         return True
 
+    @_one_at_a_time
     def delete_session(self, session_id: str) -> bool:
         """
         Delete a chat with its messages, sources and search traces.
@@ -442,6 +464,7 @@ class SessionManager:
             logger.info(f"Deleted session: {session_id}")
         return found
 
+    @_one_at_a_time
     def delete_all_sessions(self) -> int:
         """
         Delete all chats with their messages, sources and search traces.
@@ -465,6 +488,7 @@ class SessionManager:
         logger.info(f"Deleted all {count} session(s)")
         return count
 
+    @_one_at_a_time
     def add_message(
         self,
         session_id: str,
@@ -583,6 +607,7 @@ class SessionManager:
         except Exception as e:
             logger.warning(f"Failed to persist query trace {trace.request_id}: {e}")
 
+    @_one_at_a_time
     def get_messages(self, session_id: str) -> list[ConversationMessage]:
         """
         Get conversation messages for a session.
@@ -602,6 +627,7 @@ class SessionManager:
             for msg in session.messages
         ]
 
+    @_one_at_a_time
     def clear_session_messages(self, session_id: str) -> bool:
         """
         Clear all messages from a session (keeps session metadata).
@@ -700,6 +726,7 @@ class SessionManager:
             for session in self.sessions.values()
         ]
 
+    @_one_at_a_time
     def update_session_metadata(self, session_id: str, metadata: dict[str, Any]) -> bool:
         """
         Update session metadata.

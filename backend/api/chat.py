@@ -3,16 +3,16 @@ Chat API Endpoints
 
 Endpoints for conversational chat with session management:
 - Session CRUD operations
-- Message sending (streaming and non-streaming)
+- Message sending (word by word: the socket, backend/websockets/chat.py)
 - Message history retrieval
 """
 
+import asyncio
 import logging
 import time
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from fastapi.responses import StreamingResponse
 
 from backend.dependencies import (
     get_config_dependency,
@@ -22,7 +22,6 @@ from backend.dependencies import (
 from backend.models.chat import (
     ChatRequest,
     ChatResponse,
-    ChatStreamChunk,
     CreateSessionRequest,
     DeleteSessionResponse,
     Message,
@@ -32,6 +31,7 @@ from backend.models.chat import (
     SessionResponse,
     UpdateSessionRequest,
 )
+from backend.running_answers import ChatIsAnsweringError, answering, is_answering
 from src.generation.generate import AnswerGenerator
 from src.generation.session_manager import SessionExistsError, SessionManager
 from src.utilities.config import OrionConfig
@@ -225,6 +225,7 @@ async def get_session(
             messages=messages,
             total_messages=len(messages),
             total_tokens=total_tokens,
+            answering=is_answering(session_id),
         )
 
     except HTTPException:
@@ -487,7 +488,7 @@ async def send_message(
         ChatResponse with assistant's reply
 
     Raises:
-        HTTPException: If session not found or generation fails
+        HTTPException: If session not found, the chat is still answering (409) or generation fails
     """
     try:
         start_time = time.time()
@@ -519,16 +520,18 @@ async def send_message(
         if request.temperature is not None:
             generation_kwargs["temperature"] = request.temperature
 
-        # Generate chat response (matches run.py chat command)
-        result = generator.generate_chat_response(
-            message=message,
-            session_id=session_id,
-            session_manager=session_manager,
-            rag_mode=rag_mode,
-            include_sources=include_sources,
-            request_id=request_id,
-            **generation_kwargs,
-        )
+        # In a worker thread, like the socket's answers, so that other requests don't wait for it
+        with answering(session_id):
+            result = await asyncio.to_thread(
+                generator.generate_chat_response,
+                message=message,
+                session_id=session_id,
+                session_manager=session_manager,
+                rag_mode=rag_mode,
+                include_sources=include_sources,
+                request_id=request_id,
+                **generation_kwargs,
+            )
 
         processing_time = time.time() - start_time
 
@@ -573,179 +576,11 @@ async def send_message(
 
     except HTTPException:
         raise
+    except ChatIsAnsweringError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
     except Exception as e:
         logger.error(f"Chat message failed in session {session_id}: {e}", exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Chat message failed: {str(e)}",
         )
-
-
-# ========== STREAMING CHAT ==========
-@router.post(
-    "/api/chat/sessions/{session_id}/stream",
-    summary="Send streaming chat message",
-    description="Send a message and stream the response tokens in real-time (SSE)",
-    tags=["Chat"],
-)
-async def send_message_stream(
-    session_id: str,
-    request: ChatRequest,
-    generator: AnswerGenerator = Depends(get_generator_dependency),
-    session_manager: SessionManager = Depends(get_session_manager_dependency),
-    config: OrionConfig = Depends(get_config_dependency),
-):
-    """
-    Stream chat response in real-time.
-
-    Returns Server-Sent Events (SSE) stream with:
-    - Token chunks as they're generated
-    - Source citations (if RAG triggered)
-    - Metadata
-    - Done signal
-
-    Matches run.py chat streaming behavior.
-
-    Args:
-        session_id: Session identifier
-        request: Chat message request
-        generator: Generator instance (injected)
-        session_manager: Session manager instance (injected)
-        config: Configuration instance (injected)
-
-    Returns:
-        StreamingResponse with SSE events
-
-    Raises:
-        HTTPException: If session not found or streaming fails
-    """
-
-    async def event_generator():
-        """Generate SSE events for streaming chat response."""
-        try:
-            # See send_message()'s comment above on minting early.
-            request_id = new_request_id()
-
-            # ===== EXTRACT REQUIRED ARGUMENT =====
-            message = request.message
-
-            # ===== APPLY OPTIONAL SETTINGS =====
-            rag_mode = request.rag_mode or config.rag.generation.rag_trigger_mode
-            include_sources = request.include_sources
-
-            logger.info(f"Streaming chat in session {session_id}: '{message}' " f"(rag_mode={rag_mode})")
-
-            # Check if session exists
-            session = session_manager.get_session(session_id)
-            if not session:
-                error_chunk = ChatStreamChunk(
-                    type="error",
-                    content=f"Session not found: {session_id}",
-                    data={"code": 404},
-                )
-                yield f"data: {error_chunk.model_dump_json()}\n\n"
-                return
-
-            start_time = time.time()
-
-            # Build generation kwargs
-            generation_kwargs = {"stream": True}
-            if request.temperature is not None:
-                generation_kwargs["temperature"] = request.temperature
-
-            # Token buffer for streaming
-            token_buffer = []
-
-            def stream_token(token: str):
-                """Collect tokens for streaming."""
-                token_buffer.append(token)
-
-            # Generate chat response with streaming
-            result = generator.generate_chat_response(
-                message=message,
-                session_id=session_id,
-                session_manager=session_manager,
-                rag_mode=rag_mode,
-                include_sources=include_sources,
-                on_token=stream_token,
-                request_id=request_id,
-                **generation_kwargs,
-            )
-
-            # Stream buffered tokens
-            for token in token_buffer:
-                chunk = ChatStreamChunk(
-                    type="token",
-                    content=token,
-                    data={},
-                )
-                yield f"data: {chunk.model_dump_json()}\n\n"
-
-            # Send sources if available
-            if include_sources and result.rag_triggered and hasattr(result, "sources") and result.sources:
-                sources = [
-                    {
-                        "index": i + 1,
-                        "citation": src.get("citation", ""),
-                        "content": src.get("text", ""),
-                        "score": src.get("score", 0.0),
-                        "title": src.get("title"),
-                        "source_file": src.get("source_file"),
-                        "page": src.get("page"),
-                    }
-                    for i, src in enumerate(result.sources)
-                ]
-
-                sources_chunk = ChatStreamChunk(
-                    type="sources",
-                    content="",
-                    data={"sources": sources},
-                )
-                yield f"data: {sources_chunk.model_dump_json()}\n\n"
-
-            # Send metadata
-            processing_time = time.time() - start_time
-            metadata_chunk = ChatStreamChunk(
-                type="metadata",
-                content="",
-                data={
-                    "request_id": request_id,
-                    "rag_triggered": result.rag_triggered,
-                    "query_type": getattr(result, "query_type", "conversational"),
-                    "model": config.rag.llm.model,
-                    "rag_mode": rag_mode,
-                },
-            )
-            yield f"data: {metadata_chunk.model_dump_json()}\n\n"
-
-            # Send done signal
-            done_chunk = ChatStreamChunk(
-                type="done",
-                content="",
-                data={
-                    "processing_time": processing_time,
-                    "session_id": session_id,
-                },
-            )
-            yield f"data: {done_chunk.model_dump_json()}\n\n"
-
-            logger.info(f"Stream completed in {processing_time:.3f}s")
-
-        except Exception as e:
-            logger.error(f"Stream failed in session {session_id}: {e}", exc_info=True)
-            error_chunk = ChatStreamChunk(
-                type="error",
-                content=str(e),
-                data={},
-            )
-            yield f"data: {error_chunk.model_dump_json()}\n\n"
-
-    return StreamingResponse(
-        event_generator(),
-        media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "Connection": "keep-alive",
-            "X-Accel-Buffering": "no",
-        },
-    )

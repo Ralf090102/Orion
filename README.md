@@ -284,7 +284,7 @@ design; this is deliberately the entire feature).
 
 Every chat request is tagged with a correlation ID (a UUID, logged as
 `[request_id]` on every line for that request in both files, and returned
-to the client as `metadata.request_id` on the chat response/stream/WS
+to the client as `metadata.request_id` on the chat response/WS
 payload) so one query's lines can be grepped out of either file. Each chat
 turn also gets a structured **retrieval trace** — which documents were
 retrieved by which retriever, what survived fusion/reranking/MMR, and what

@@ -99,7 +99,8 @@ async def query_knowledge_base(
         )
 
         # Perform retrieval (matches run.py pattern)
-        results, _timing = retriever.query(
+        results, _timing = await asyncio.to_thread(
+            retriever.query,
             query_text=query,
             k=k,
             enable_reranking=enable_reranking,
@@ -224,7 +225,8 @@ async def ask_question(
             generation_kwargs["max_tokens"] = request.max_tokens
 
         # Generate RAG response (same as run.py ask command)
-        result = generator.generate_rag_response(
+        result = await asyncio.to_thread(
+            generator.generate_rag_response,
             query=query,
             k=k,
             include_sources=include_sources,

@@ -912,11 +912,6 @@ def chat(
     with console.status("[bold green]Initializing chat..."):
         try:
             generator = AnswerGenerator(config=config)
-
-            # Restore conversation history from session
-            messages = session_manager.get_messages(session_id)
-            generator.prompt_builder.conversation_history = messages
-
             console.print("✅ Ready to chat!\n", style="green")
         except Exception as e:
             console.print(f"❌ Failed to initialize: {e}", style="bold red")
@@ -939,18 +934,18 @@ def chat(
                 break
 
             elif message_lower == "clear":
-                generator.clear_conversation()
                 session_manager.clear_session_messages(session_id)
                 console.print("✅ Conversation cleared\n", style="green")
                 continue
 
             elif message_lower == "history":
-                summary = generator.get_conversation_summary()
+                history = session_manager.get_messages(session_id)
+                roles = [past.role for past in history]
                 console.print("\n📊 Conversation Summary:", style="bold cyan")
-                console.print(f"  • Total messages: {summary['total_messages']}")
-                console.print(f"  • User messages: {summary['user_messages']}")
-                console.print(f"  • Assistant messages: {summary['assistant_messages']}")
-                console.print(f"  • Total tokens: {summary['total_tokens']}\n")
+                console.print(f"  • Total messages: {len(history)}")
+                console.print(f"  • User messages: {roles.count('user')}")
+                console.print(f"  • Assistant messages: {roles.count('assistant')}")
+                console.print(f"  • Total tokens: {sum(past.tokens for past in history)}\n")
                 continue
 
             elif message_lower == "sources":
@@ -964,7 +959,9 @@ def chat(
             with console.status("[bold green]Thinking..."):
                 start_time = time.time()
 
-                result = generator.generate_chat_response(message=message, include_sources=show_sources)
+                result = generator.generate_chat_response(
+                    message=message, include_sources=show_sources, history=session_manager.get_messages(session_id)
+                )
 
                 elapsed = time.time() - start_time
 

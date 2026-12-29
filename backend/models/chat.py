@@ -289,6 +289,7 @@ class MessageHistoryResponse(BaseModel):
     messages: list[Message] = Field(..., description="List of messages")
     total_messages: int = Field(..., description="Total number of messages")
     total_tokens: int = Field(default=0, description="Total tokens across all messages")
+    answering: bool = Field(default=False, description="Whether the last question is being answered right now")
 
     class Config:
         json_schema_extra = {
@@ -311,52 +312,6 @@ class MessageHistoryResponse(BaseModel):
                 "total_messages": 2,
                 "total_tokens": 29,
             }
-        }
-
-
-# ========== STREAMING MODELS ==========
-class ChatStreamChunk(BaseModel):
-    """Model for streaming chat chunks."""
-
-    type: str = Field(
-        ...,
-        description="Chunk type (token, source, metadata, done)",
-        examples=["token", "source", "metadata", "done"],
-    )
-    content: str | None = Field(
-        default=None,
-        description="Content (for token chunks)",
-    )
-    data: dict[str, Any] | None = Field(
-        default=None,
-        description="Data payload (for source/metadata/done chunks)",
-    )
-
-    class Config:
-        json_schema_extra = {
-            "examples": [
-                {
-                    "type": "token",
-                    "content": "Machine",
-                    "data": None,
-                },
-                {
-                    "type": "metadata",
-                    "content": None,
-                    "data": {
-                        "rag_triggered": True,
-                        "query_type": "factual",
-                    },
-                },
-                {
-                    "type": "done",
-                    "content": None,
-                    "data": {
-                        "processing_time": 1.234,
-                        "total_tokens": 45,
-                    },
-                },
-            ]
         }
 
 
@@ -421,6 +376,10 @@ class WebSocketMessage(BaseModel):
     data: dict[str, Any] | None = Field(
         default=None,
         description="Additional data (options for incoming, metadata for outgoing)",
+    )
+    request_id: str | None = Field(
+        default=None,
+        description="The answer this belongs to (outgoing: started, token, sources, metadata, done, error)",
     )
 
     class Config:

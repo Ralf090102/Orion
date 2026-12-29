@@ -62,3 +62,7 @@ The numbers R1 to R16 in the tickets are the rows of that review.
 - 2026-12-28, 02: `/api/status` never reports the index: it reads `retriever.vector_store`, which only the tests' fake has. Until ticket 12, which owns `health.py`, fixes that, checks confirm the temporary folder with `vectorstore.persist_directory` in `/api/settings`.
 - 2026-12-28, 02: the tests get a temporary data folder of their own (`test/conftest.py`). Before, `/api/ready` opened the checkout's chats and index during a test run, with the 7-day cleanup.
 - 2026-12-29, 03: every delete is followed by `VACUUM`. With chats of 240 messages, `secure_delete` alone left entries of deleted chats in 3 of 7 runs. It took 18 to 39 ms for files of 1 to 2 MB.
+- 2026-12-29, 04: one new file, `backend/running_answers.py`, which the socket and `/message` share, and a corrected description in `backend/streaming_queue.py`.
+- 2026-12-29, 04: `SessionManager` has a lock. A title that is saved while the next question is being written made that question vanish from the chat's memory, in every try.
+- 2026-12-29, 04: "Max history" from the settings now counts in the app's chats too: the last 10 questions and answers. Until now only the command line followed it, and the app cut by length alone.
+- 2026-12-29, 11: an ingest during the warm-up failed with "Cannot copy out of meta tensor", and the API ended a moment later. Two threads loaded the same model at once. Added to the ticket's checks.

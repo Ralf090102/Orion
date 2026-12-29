@@ -7,8 +7,8 @@
 | 01-backend-checks | done | none | 1 | [below](#01-backend-checks) |
 | 02-address-and-port | done | 01 | 2 | [below](#02-address-and-port) |
 | 03-chats-kept | done | 02 | 3 | [below](#03-chats-kept) |
-| 04-chats-apart | building | 03 | 4 | |
-| 05-stop | ready | 04 | 5 | |
+| 04-chats-apart | done | 03 | 4 | [below](#04-chats-apart) |
+| 05-stop | building | 04 | 5 | |
 | 06-documents | ready | 02 | 3 | |
 | 07-ingestion-report | ready | 06 | 4 | |
 | 08-cleaner-text | ready | 07 | 5 | |
@@ -51,3 +51,14 @@
 - **Failure:** with the database locked, for writing and also for reading: 500, "database is locked", the chat is listed and readable afterwards.
 - **Search** for `cleanup_old_sessions`, `auto_cleanup`, `session_expiry_days`, `INSERT OR REPLACE INTO sessions`: nothing.
 - `test/unit/test_chats_kept_and_deleted.py`, `test/api/test_delete_chats.py`. They fail if the memory is changed before the database.
+
+### 04-chats-apart
+2026-12-29. The tests below fail on `pre-v2`, two of them by hanging, because the old server doesn't listen while it answers.
+- **No mixing:** `test/unit/test_chats_do_not_mix.py`, 20 rounds with two answers held together: each prompt has its own history and search mode, the settings are unchanged. On `pre-v2` the first round already gives one chat the history of the other.
+- **Leaving:** `test/api/test_answers_belong_to_chats.py`, and with the real Ollama: the socket closed after 3 words, 6 seconds later the answer of 966 characters was saved, `answering` true and then false, the question there once from the start. The API killed in the middle of an answer: after the restart the question is there, `answering` is false.
+- **One answer per chat:** a second question by the same socket, another one and `/message`: 409, not saved. A question right after `done`, and one while a slow title is being made: answered. A name the user gives meanwhile stays.
+- **Usable meanwhile:** `test/api/test_app_stays_usable.py`: `/health` within 0.2 seconds during all four requests. With the real Ollama and two answers at once, the slowest took 170 ms.
+- **Command line:** `test/unit/test_command_line_chat.py`.
+- **Real Ollama, two sockets at once:** both got the answer to their own question, and what is saved equals what was sent.
+- **The page as it is:** question, answer with source and title, also [after a reload](v2/evidence/04-reload.png). It logs "Unknown message type: started", which ticket 05 changes.
+- 212 tests pass.
