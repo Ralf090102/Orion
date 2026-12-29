@@ -95,3 +95,6 @@ The numbers R1 to R16 in the tickets are the rows of that review.
 - 2026-12-29, 10: Lyra can't show "no question changed" between two runs, because Chroma's search is approximate (numbers on the board). Checked in one process instead.
 - 2026-12-29, 10: a citation format or a collection name that would make every answer or search fail is refused.
 - 2026-12-29, 10: the settings page no longer shows values of its own when the backend can't be reached, since "Save" would now keep them, and it no longer turns the GPU on by itself. It says when there is one.
+- 2026-12-29, 11: two files outside its list. `src/retrieval/loaded_models.py` is new and keeps the loaded models, because one lock has to guard both kinds: the embedding model and the reranker can't load at the same time either. In `backend/api/settings.py` one name changed, since a reset now reaches chat by itself.
+- 2026-12-29, 11: before a download, one short request asks whether huggingface.co can be reached. Without it the message about the first start came after 25 to 72 seconds of retries.
+- 2026-12-29, 11: models are no longer updated by themselves. Each start used to ask for a newer version, which would not have fitted the vectors in the index.

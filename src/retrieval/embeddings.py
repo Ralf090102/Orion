@@ -17,12 +17,12 @@ import numpy as np
 # pull in the whole ML stack before Uvicorn ever binds the port. See
 # src/retrieval/reranker.py and src/retrieval/vector_store.py for the same
 # pattern applied to their own heavy dependencies.
+from src.retrieval.loaded_models import shared_model
 from src.utilities.utils import (
     ensure_config,
     log_debug,
     log_error,
     log_info,
-    log_success,
     log_warning,
     timer,
 )
@@ -156,15 +156,13 @@ class EmbeddingManager:
 
     def _load_model(self) -> None:
         """Load the embedding model based on configuration."""
-        from sentence_transformers import SentenceTransformer
-
         model_name = self.config.rag.embedding.model
 
         try:
-            log_info(f"Loading embedding model: {model_name}", config=self.config)
-
-            # Load any sentence-transformers model
-            self.model = SentenceTransformer(model_name, device=self.device)
+            # Any sentence-transformers model. Without these two files it loads too, but makes other vectors.
+            self.model = shared_model(
+                "SentenceTransformer", model_name, self.device, needs=("modules.json", "sentence_bert_config.json")
+            )
 
             # Set to evaluation mode
             self.model.eval()
@@ -174,8 +172,6 @@ class EmbeddingManager:
                 # Use model's default max length or set reasonable limit
                 max_length = getattr(self.model, "max_seq_length", 512)
                 log_debug(f"Model max sequence length: {max_length}", self.config)
-
-            log_success(f"Successfully loaded model: {model_name} (dim={self.get_embedding_dimension()})", config=self.config)
 
         except Exception as e:
             log_error(f"Failed to load embedding model {model_name}: {e}", config=self.config)

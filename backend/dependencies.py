@@ -142,7 +142,7 @@ def initialize_resources():
 
     # 4. Pre-warm generator (optional - can be lazy loaded)
     try:
-        _generator = AnswerGenerator(config=_config)
+        _generator = AnswerGenerator(config=_config, retriever=_retriever)
         logger.info("✓ Answer generator initialized")
     except Exception as e:
         logger.warning(f"⚠ Generator initialization failed (will lazy-load): {e}")
@@ -158,22 +158,15 @@ def warm_up_retriever_background() -> None:
 
     initialize_resources() already constructs the `_retriever` singleton
     itself, but cheaply -- OrionRetriever.__init__ just sets fields to None
-    (see src/retrieval/retriever.py); the actual embedding/reranker/vector-
-    store loading is deferred to _initialize_components(), normally only
-    triggered by the first real query. Calling that here, on a daemon thread,
-    means it usually finishes warming before the user's first query arrives
-    instead of the query itself paying that cost -- without blocking Uvicorn
-    from binding the port or answering /health in the meantime, and without
-    duplicating work: get_retriever_dependency() below returns this same
-    _retriever instance, and _initialize_components() is idempotent/lock-
-    guarded, so a real query racing this thread just waits on the same
-    in-progress load rather than starting a second one.
+    (see src/retrieval/retriever.py); the rest is normally loaded by the first
+    real query. Doing it here, on a daemon thread, means it usually finishes
+    before the user's first query arrives, without blocking Uvicorn from
+    binding the port or answering /health in the meantime. A query or an
+    ingest that comes earlier waits for the same load rather than starting a
+    second one: see src/retrieval/loaded_models.py.
 
-    Best-effort: any failure here is logged and swallowed, since the normal
-    lazy-load path in get_retriever_dependency() (or the retriever's own
-    _initialize_components() call from .query()) is still there as a
-    fallback -- a failed warm-up just means the first real query pays the
-    cost it would have paid anyway before this existed.
+    Best-effort: any failure here is logged and swallowed. The first real
+    query then loads what is missing, and says what is wrong.
     """
 
     def _warm() -> None:
@@ -182,7 +175,7 @@ def warm_up_retriever_background() -> None:
             return
         try:
             logger.info("Warming up retriever in background (embedding model, reranker, vector store)...")
-            _retriever._initialize_components()
+            _retriever.warm_up()
             logger.info("✅ Retriever warm-up complete")
         except Exception as e:
             logger.warning(f"Retriever warm-up failed, will lazy-load on first query instead: {e}")
@@ -276,7 +269,10 @@ def get_generator_dependency(config: OrionConfig = Depends(get_config_dependency
         HTTPException: If generator initialization fails
     """
     global _generator
-    _generator = _get_or_init(_generator, lambda: AnswerGenerator(config=config), "Generator service unavailable")
+    retriever = get_retriever_dependency(config)
+    _generator = _get_or_init(
+        _generator, lambda: AnswerGenerator(config=config, retriever=retriever), "Generator service unavailable"
+    )
     return _generator
 
 
@@ -317,25 +313,17 @@ def get_generator_dependency(config: OrionConfig = Depends(get_config_dependency
 
 
 # ========== UTILITY FUNCTIONS ==========
-def renew_search():
-    """
-    Give /api/query and the chat a new retriever, after a change of what it loads only once.
-
-    The generator itself stays, because an open chat holds on to it.
-    """
-    reset_retriever()
-    if _generator is not None:
-        _generator.retriever = OrionRetriever(_generator.config)
-
-
 def reset_retriever():
     """
-    Reset retriever instance (useful for config changes).
+    Give search and chat a new retriever, after a change of the index or of a setting that it reads only once.
 
-    Call this after updating configuration to force re-initialization.
+    The generator itself stays, because an open chat holds on to it. The models stay loaded, unless another
+    one is configured now (see src/retrieval/loaded_models.py).
     """
     global _retriever
-    _retriever = None
+    _retriever = OrionRetriever(config=get_config_dependency())
+    if _generator is not None:
+        _generator.retriever = _retriever
     logger.info("Retriever instance reset")
 
 

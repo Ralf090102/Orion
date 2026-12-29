@@ -14,8 +14,8 @@
 | 08-cleaner-text | done | 07 | 5 | [below](#08-cleaner-text) |
 | 09-nothing-found | done | 05, 08 | 6 | [below](#09-nothing-found) |
 | 10-settings | done | 07, 09 | 7 | [below](#10-settings) |
-| 11-models-once | building | 10 | 8 | |
-| 12-ollama-messages | ready | 11 | 9 | |
+| 11-models-once | done | 10 | 8 | [below](#11-models-once) |
+| 12-ollama-messages | building | 11 | 9 | |
 | 13-smoke-run | ready | all | 10 | |
 
 `ready` = specified and buildable once its dependencies are `done`. v1 is the app up to `a2dfd52` (tag `pre-v2`), built before this folder existed.
@@ -131,3 +131,16 @@
 - **Lyra:** all 108 questions give the same passages and scores as with the old defaults, asked both ways in one process. Between processes that can't be shown, because Chroma's search is approximate: six starts of the old code gave five different sets of candidates. Four runs of Lyra with the old code found 66 of 84, three with the new one 65, 66 and 66.
 - **The page:** [nine screenshots](v2/evidence/10-settings.png), and 18 checks by script, light and dark, 1200 and 400 pixels wide: saved, save failed, locked values, the read-only model, the note about a damaged file, a value out of its range on another tab, no backend. On the page of the models: the choice is there after a restart, and a limit for the answer can be taken away again.
 - **The tests notice:** 33 rules broken one at a time, a test fails each time. `test/api/test_settings.py`, `test/unit/test_retriever_candidate_pool.py`, `test/unit/test_embedding_cache.py`. 478 tests pass. 82 type errors in the frontend, as before.
+
+### 11-models-once
+2026-12-29. Real API processes on temporary folders, with the real models, Chroma and Ollama. The same script on the state before this ticket fails 9 of its checks.
+- **One copy:** three questions during the warm-up, an ingest, a question, a clear and two questions: each model is loaded once, as Orion's log and that of sentence-transformers say. Before: the embedding model 5 times and the reranker twice, and the last search failed.
+- **Busy start:** an ingest and two searches the moment the API answers, 5 starts: all three work each time, each model is loaded once, the API is still there. Before: something failed or was loaded twice in all 5, with "Cannot copy out of meta tensor".
+- **During an ingest:** 27 searches while 61 files came in twice, once after clearing: all found their passage. Before, the searches failed, and the ingests with them.
+- **Speed,** 5 starts, median time to the first word: 0.68 s for the first question after the warm-up, 0.59 s for the second, 0.41 s for the first after an ingest. Before: 0.82, 0.60 and 0.39 s, but without the requests to huggingface.co, which this check turns off. They took 4.0 s for the embedding model and 3.2 s for the reranker; a load from the disk takes 0.1 to 0.2 s.
+- **Memory** after questions, an ingest and more questions: 1.54 GB. Before 2.21 GB, `pre-v2` 2.17 GB.
+- **No internet,** with a proxy that writes down who asks: start and search work, and it wasn't asked once. With an empty model folder: a search, an ingest and the log say that the first start of Orion needs the internet, and the app keeps running. A search during the warm-up got this answer after 5.5 s, an ingest after it at once. With an empty folder and the internet, both models are downloaded while the first question waits, and the next start needs no internet.
+- **A changed setting on an open socket:** a cutoff counts for the next question, another reranker too, loaded once.
+- **Lyra:** all 108 questions give the same vectors, passages and scores with the models loaded the old and the new way, in one process. Between two runs of Lyra one question more was found, which is the usual noise.
+- **What an incomplete download does,** with each file taken away once: without the weights, the configuration or the pooling file, loading fails, and the model is downloaded again. Without `modules.json` or `sentence_bert_config.json` the embedding model loads without an error and gives other vectors, so these two are looked for first.
+- **The tests notice:** 24 rules broken one at a time, 23 make a test fail. The other one, the length limit of the reranker, was there before and equals the model's own. `test/unit/test_models_loaded_once.py`, `test/api/test_settings.py`. 492 tests pass.

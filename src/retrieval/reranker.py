@@ -18,6 +18,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
+from src.retrieval.loaded_models import shared_model
 from src.utilities.utils import ensure_config, log_debug, log_error, log_info, log_warning, timer
 
 if TYPE_CHECKING:
@@ -70,15 +71,11 @@ class RerankerManager:
         log_info(f"Initializing reranker with model: {self.reranker_config.model}", config=self.config)
         log_info(f"Using device: {self._device}", config=self.config)
 
-    def _initialize_model(self) -> None:
-        """Initialize the reranker model if not already loaded."""
+    def load_model(self) -> None:
+        """Get the reranker model, unless this was done before. The first question does it, or the warm-up."""
         if self.model is None:
             try:
-                from sentence_transformers import CrossEncoder
-
-                log_info(f"Loading cross-encoder model: {self.reranker_config.model}", config=self.config)
-                self.model = CrossEncoder(self.reranker_config.model, device=self._device, max_length=512)
-                log_info("Cross-encoder model loaded successfully", config=self.config)
+                self.model = shared_model("CrossEncoder", self.reranker_config.model, self._device, max_length=512)
             except Exception as e:
                 log_error(f"Failed to load cross-encoder model: {e}", config=self.config)
                 raise RuntimeError(f"Could not initialize reranker model: {e}")
@@ -109,7 +106,7 @@ class RerankerManager:
             log_warning("Empty query provided for reranking", config=self.config)
             return documents
 
-        self._initialize_model()
+        self.load_model()
 
         top_k = top_k or self.reranker_config.top_k
         log_info(f"Reranking {len(documents)} documents with top_k={top_k}", config=self.config)

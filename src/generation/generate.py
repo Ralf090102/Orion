@@ -76,18 +76,19 @@ class AnswerGenerator:
         - Answer post-processing
     """
 
-    def __init__(self, config: OrionConfig):
+    def __init__(self, config: OrionConfig, retriever: OrionRetriever | None = None):
         """
         Initialize the answer generator.
 
         Args:
             config: Orion configuration
+            retriever: The one to search with. Without it, the generator makes its own.
         """
         self.config = config
         self.generation_config = config.rag.generation
 
         # Initialize components
-        self.retriever = OrionRetriever(config)
+        self.retriever = retriever or OrionRetriever(config)
         self.context_preparer = ContextPreparer(similarity_threshold=config.rag.preprocessing.similarity_threshold)
         self.prompt_builder = PromptBuilder(config)
         self.query_classifier = QueryClassifier()

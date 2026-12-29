@@ -16,7 +16,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, Depends, HTTPException, status
 
 from backend import saved_settings
-from backend.dependencies import get_config_dependency, renew_search
+from backend.dependencies import get_config_dependency, reset_retriever
 from backend.models.settings import (
     SettingsResetResponse,
     SettingsResponse,
@@ -67,7 +67,7 @@ def _change(config: OrionConfig, updates: SettingsUpdateRequest) -> SettingsUpda
     with refusals():
         changed = saved_settings.change(config, updates.model_dump(exclude_none=True))
     if changed & _LOADED_ONCE:
-        renew_search()
+        reset_retriever()
 
     categories = [c for c in saved_settings.ON_THE_PAGE if any(name.startswith(f"{c}.") for name in changed)]
     warnings = []
@@ -148,7 +148,7 @@ async def reset_settings(
     with refusals():
         changed = saved_settings.reset(config, saved_settings.ON_THE_PAGE if category == "all" else [category])
     if changed & _LOADED_ONCE:
-        renew_search()
+        reset_retriever()
     logger.info(f"Settings reset: {category}")
 
     return SettingsResetResponse(

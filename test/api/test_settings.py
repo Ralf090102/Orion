@@ -455,9 +455,9 @@ class TestInUse:
         for part in ("ChromaVectorStore", "EmbeddingManager", "MMRSearcher"):
             monkeypatch.setattr(f"src.retrieval.retriever.{part}", lambda *_: SimpleNamespace(get_collection_stats=dict))
         monkeypatch.setattr("src.retrieval.retriever.RerankerManager", lambda c: loaded.append(c.rag.reranker.model))
-        chat = AnswerGenerator(orion.config)
-        monkeypatch.setattr(dependencies, "_generator", chat)
-        monkeypatch.setattr(dependencies, "_retriever", None)
+        for shared, value in {"_config": orion.config, "_generator": None, "_retriever": None}.items():
+            monkeypatch.setattr(dependencies, shared, value)
+        chat = dependencies.get_generator_dependency(orion.config)
 
         def search_in_chat_and_api():
             loaded.clear()
@@ -466,10 +466,10 @@ class TestInUse:
             return loaded
 
         default = orion.get("reranker.model")
-        assert search_in_chat_and_api() == [default, default]
+        assert search_in_chat_and_api() == [default]
         orion.change("reranker.batch_size", 8)
         assert search_in_chat_and_api() == []
         orion.change("reranker.model", "another/model")
-        assert search_in_chat_and_api() == ["another/model", "another/model"]
+        assert search_in_chat_and_api() == ["another/model"]
         orion.client.post("/api/settings/reset")
-        assert search_in_chat_and_api() == [default, default]
+        assert search_in_chat_and_api() == [default]

@@ -59,8 +59,9 @@ class OrionRetriever:
         # (via .query()/.get_status()) and the background warm-up thread
         # backend/dependencies.py kicks off right after startup (see
         # warm_up_retriever_background()) -- without this, both could pass
-        # the `if self._initialized` check before either finishes and end up
-        # loading the embedding/reranker models twice concurrently.
+        # the `if self._initialized` check before either finishes and make
+        # the store and the searchers twice. The models have a lock of their
+        # own, in loaded_models.py.
         self._init_lock = threading.Lock()
 
     def _initialize_components(self):
@@ -93,6 +94,12 @@ class OrionRetriever:
             except Exception as e:
                 log_error(f"Failed to initialize retriever components: {e}", config=self.config)
                 raise
+
+    def warm_up(self) -> None:
+        """Load what the first question would have to load."""
+        self._initialize_components()
+        if self.config.rag.retrieval.enable_reranking:
+            self._reranker.load_model()
 
     def _check_knowledge_base(self) -> int:
         """
