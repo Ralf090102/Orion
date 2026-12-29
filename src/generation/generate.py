@@ -48,7 +48,7 @@ def what_it_rests_on(
         "none": the search found nothing
         "off": there was no search
     `grounded` is true for "documents" only, and only then there is `reranked`: false if the reranker
-    failed, and the passages are the first ones of the search.
+    failed or is off, and the passages are the first ones of the search.
     """
     if passages:
         return {"grounding": "documents", "grounded": True, "reranked": all(result.reranked for result in found or [])}

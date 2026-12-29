@@ -183,12 +183,17 @@
 		}
 	}
 
-	/** Ingests one path, or starts the task that does. Throws if the server refuses. */
-	async function ingest(path: string, clear: boolean) {
+	/** Ingests one of the paths, or starts the task that does. Throws if the server refuses. */
+	async function ingest(path: string, paths: string[]) {
 		const response = await fetch(`${BACKEND_URL}${useAsync ? '/api/ingest/async' : '/api/ingest'}`, {
 			method: 'POST',
 			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({ path, clear_existing: clear, recursive })
+			body: JSON.stringify({
+				path,
+				clear_existing: clearExisting,
+				together_with: paths.filter(other => other !== path),
+				recursive
+			})
 		});
 		const data = await response.json().catch(() => ({}));
 		if (!response.ok) throw new Error(data.detail || `Failed to ingest: ${path}`);
@@ -207,10 +212,9 @@
 		}
 
 		loading = true;
-		for (const [index, path] of paths.entries()) {
+		for (const path of paths) {
 			try {
-				// Only the first path clears, or it would remove the documents of the others
-				const { message, stats } = await ingest(path, clearExisting && index === 0);
+				const { message, stats } = await ingest(path, paths);
 				if (!useAsync) reports.push({ path, message, stats });
 			} catch (err) {
 				console.error('Ingestion failed:', err);

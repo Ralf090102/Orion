@@ -33,7 +33,7 @@ import os
 import re
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -89,11 +89,18 @@ def one_change(wait: bool = False) -> Iterator[None]:
 class PyMuPDFLoader:
     """Custom PyMuPDF loader for better PDF text extraction"""
 
+    # PyMuPDF doesn't support several threads, and several files are ingested at once
+    _one_at_a_time = threading.Lock()
+
     def __init__(self, file_path: str):
         self.file_path = file_path
 
     def load(self) -> list[Document]:
         """Load PDF using PyMuPDF with better text extraction"""
+        with self._one_at_a_time:
+            return self._load()
+
+    def _load(self) -> list[Document]:
         import fitz  # PyMuPDF
         from langchain_core.documents import Document
 
@@ -739,6 +746,7 @@ class DocumentIngestor:
         skip_existing: bool = False,
         recursive: bool = True,
         max_workers: int = 4,
+        together_with: Iterable[str | Path] = (),
     ) -> IngestionStats:
         """
         Ingest a file, or all supported files of a folder.
@@ -749,6 +757,7 @@ class DocumentIngestor:
             skip_existing: Whether to skip files whose present content is in the vector store
             recursive: Whether to search subdirectories
             max_workers: Number of parallel workers
+            together_with: Paths that are ingested before or after this one. Clearing leaves their documents alone
 
         Returns:
             IngestionStats with results
@@ -787,7 +796,7 @@ class DocumentIngestor:
         # Only now, so that an ingest that brings nothing in doesn't leave the index empty. A file of
         # this ingest that failed keeps its old version, as without clearing.
         if clear_existing and (stats.added or stats.replaced):
-            self.vector_store.keep_only(document_id(file) for file in files)
+            self.vector_store.keep_only((document_id(file) for file in files), below=together_with)
 
         stats.processing_time = time.time() - start_time
         log_info(f"Ingestion complete: {stats.message}, in {stats.processing_time:.2f}s", self.config)
@@ -835,6 +844,7 @@ def ingest_documents(
     skip_existing: bool = False,
     recursive: bool = True,
     wait: bool = False,
+    together_with: Iterable[str | Path] = (),
 ) -> IngestionStats:
     """
     Convenience function to ingest documents.
@@ -844,6 +854,7 @@ def ingest_documents(
         config: Optional Orion configuration
         clear_existing: Whether to remove all other documents once the new ones are in
         wait: Whether to wait for another change that is running
+        together_with: Paths that are ingested before or after this one. Clearing leaves their documents alone
 
     Returns:
         IngestionStats with processing results
@@ -864,7 +875,11 @@ def ingest_documents(
     with one_change(wait=wait):
         ingestor = DocumentIngestor(config=config)
         return ingestor.ingest_knowledge_base(
-            source_path, clear_existing=clear_existing, skip_existing=skip_existing, recursive=recursive
+            source_path,
+            clear_existing=clear_existing,
+            skip_existing=skip_existing,
+            recursive=recursive,
+            together_with=together_with,
         )
 
 
@@ -947,7 +962,8 @@ def ingest_with_watchdog(
 
     def follow(file: ChangedFile) -> None:
         with one_change(wait=True):
-            changed = ingestor.follow(file)
+            # A new one each time, since the index may have been made anew, or another one is configured now
+            changed = DocumentIngestor(config=config).follow(file)
         if changed and after_change:
             after_change()
 

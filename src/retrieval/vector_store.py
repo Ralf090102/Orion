@@ -213,16 +213,28 @@ class ChromaVectorStore:
             log_error(f"Failed to initialize Chroma client: {e}", config=self.config)
             raise
 
+    @property
+    def distance_metric(self) -> str:
+        """The one that this index was made with. A changed setting counts for the next one."""
+        return (self.collection.metadata or {}).get("hnsw:space", "l2")  # Chroma's own default
+
     def _get_or_create_collection(self) -> None:
-        """Get existing collection or create a new one."""
+        """Get existing collection or create a new one, also in place of an empty one with another metric."""
         if self.client is None:
             raise RuntimeError("Chroma client not initialized")
 
         try:
             self.collection = self.client.get_collection(name=self._collection_name)
             log_info(f"Retrieved existing collection: {self._collection_name}", config=self.config)
-
         except Exception:
+            self.collection = None
+
+        if self.collection is not None and self.distance_metric != self.vectorstore_config.distance_metric:
+            if self.collection.count() == 0:
+                self.client.delete_collection(name=self._collection_name)
+                self.collection = None
+
+        if self.collection is None:
             try:
                 self.collection = self.client.create_collection(
                     name=self._collection_name,
@@ -444,15 +456,21 @@ class ChromaVectorStore:
         log_info(f"Removed {len(ids)} passages of document {document}", config=self.config)
         return len(ids)
 
-    def keep_only(self, documents: Iterable[str]) -> None:
-        """Remove every passage that doesn't belong to one of these documents."""
+    def keep_only(self, documents: Iterable[str], below: Iterable[str | Path] = ()) -> None:
+        """Remove every passage that doesn't belong to one of these documents, or to one at or below these paths."""
         stored = self.collection.get(include=["metadatas"])
         kept = set(documents)
+        folders = tuple(os.path.join(os.path.normcase(Path(path).resolve()), "") for path in below)
+
+        def is_kept(source_file: str) -> bool:
+            is_below = os.path.join(os.path.normcase(source_file), "").startswith(folders)
+            return is_below or _id_of_stored_path(source_file) in kept
+
         self._delete(
             [
                 passage_id
                 for passage_id, metadata in zip(stored["ids"], stored["metadatas"])
-                if _id_of_stored_path((metadata or {}).get("source_file", "")) not in kept
+                if not is_kept((metadata or {}).get("source_file", ""))
             ]
         )
 
@@ -480,8 +498,6 @@ class ChromaVectorStore:
 
         if include is None:
             include = ["documents", "metadatas", "distances"]
-
-        n_results = min(n_results, self.config.rag.retrieval.max_k)
 
         results = self.collection.query(
             query_embeddings=query_embeddings,
@@ -565,7 +581,7 @@ class ChromaVectorStore:
             "unique_files": len(unique_files),
             "collection_name": self._collection_name,
             "persist_directory": self.vectorstore_config.persist_directory,
-            "distance_metric": self.vectorstore_config.distance_metric,
+            "distance_metric": self.distance_metric,
             "file_type_distribution": file_type_counts,
             "knowledge_base_paths": self.knowledge_base_paths,
             "knowledge_base_coverage": knowledge_base_coverage,

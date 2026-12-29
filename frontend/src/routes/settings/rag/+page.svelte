@@ -297,11 +297,11 @@
 				<div class="grid grid-cols-2 sm:grid-cols-4 gap-4">
 					{@render field(retrieval, 'retrieval', 'default_k', 'Default K', { min: 1, max: 50, hint: 'Documents to retrieve' })}
 					{@render field(retrieval, 'retrieval', 'mmr_fetch_k', 'Candidates', { min: 1, max: 200, hint: 'Passages the reranker picks from' })}
-					{@render field(retrieval, 'retrieval', 'max_k', 'Max K', { min: 1, max: 100 })}
+					{@render field(retrieval, 'retrieval', 'max_k', 'Max K', { min: 1, max: 100, hint: 'The most that Default K can be' })}
 					{@render field(retrieval, 'retrieval', 'similarity_threshold', 'Similarity Threshold', { min: 0, max: 1, step: 0.01 })}
 				</div>
 				<div class="flex flex-wrap gap-4">
-					{@render toggle(retrieval, 'retrieval', 'enable_reranking', 'Enable Reranking')}
+					{@render toggle(retrieval, 'retrieval', 'enable_reranking', 'Enable Reranking', "Without it, Orion can hardly tell when your documents don't answer a question")}
 					{@render toggle(retrieval, 'retrieval', 'enable_hybrid_search', 'Enable Hybrid Search')}
 					{@render toggle(retrieval, 'retrieval', 'enable_mmr', 'Enable MMR')}
 				</div>
@@ -358,7 +358,7 @@
 					{@render field(vectorstore, 'vectorstore', 'persist_directory', 'Persist Directory', { readonly: true, hint: 'The folder of the index' })}
 				</div>
 				<div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-					{@render choice(vectorstore, 'vectorstore', 'distance_metric', 'Distance Metric', { cosine: 'Cosine', l2: 'L2 (Euclidean)', ip: 'Inner Product' })}
+					{@render choice(vectorstore, 'vectorstore', 'distance_metric', 'Distance Metric', { cosine: 'Cosine', l2: 'L2 (Euclidean)', ip: 'Inner Product' }, 'Counts once the knowledge base is cleared and ingested again')}
 					{@render field(vectorstore, 'vectorstore', 'batch_size', 'Batch Size', { min: 1, max: 256 })}
 				</div>
 			{/snippet}

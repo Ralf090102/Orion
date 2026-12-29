@@ -89,3 +89,18 @@ def test_subfolders_are_searched_only_if_wanted(client, folder, ingest, recursiv
 
     names = [document["name"] for document in client.get("/api/documents").json()["documents"]]
     assert names == (["above.txt", "below.txt"] if recursive else ["above.txt"])
+
+
+def test_the_old_documents_go_whichever_of_several_folders_brings_something_in(client, folder, ingest):
+    """As the page asks for them: one request each, all with the same options."""
+    for name in ("old", "nothing", "first", "second"):
+        (folder / name).mkdir()
+        (folder / name / f"{name}.txt").write_text("" if name == "nothing" else f"The {name} one")
+    ingest(folder / "old")
+
+    paths = [str(folder / name) for name in ("nothing", "first", "second")]
+    for path in paths:
+        ingest(path, clear_existing=True, together_with=[other for other in paths if other != path])
+
+    names = [document["name"] for document in client.get("/api/documents").json()["documents"]]
+    assert names == ["first.txt", "second.txt"]

@@ -24,6 +24,10 @@ class IngestRequest(BaseModel):
         default=False,
         description="Remove all other documents once the new ones are in",
     )
+    together_with: list[str] = Field(
+        default=[],
+        description="The other paths, if several are ingested by one request each. Clearing leaves their documents alone",
+    )
     recursive: bool = Field(
         default=True,
         description="Recursively scan subdirectories",
@@ -301,7 +305,9 @@ class KnowledgeBaseStats(BaseModel):
 class ReadyResponse(BaseModel):
     """What an answer needs, and whether it is there."""
 
-    models: Literal["loading", "ready", "failed"] = Field(..., description="The models that search the documents")
+    models: Literal["loading", "ready", "no_reranker", "failed"] = Field(
+        ..., description="The models that search the documents. Without the reranker, the search works, but less well"
+    )
     models_error: str | None = Field(default=None, description="Why they failed. They are tried again by themselves")
     ollama: Literal["running", "off"] = Field(..., description="Asked just now")
     model: Literal["installed", "missing"] | None = Field(..., description="The language model. Unknown if Ollama is off")

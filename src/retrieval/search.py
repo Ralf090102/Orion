@@ -59,7 +59,7 @@ class SearchResult:
 
     @property
     def reranked(self) -> bool:
-        """Whether the score is the reranker's."""
+        """Whether the reranker picked it."""
         return "_reranked" in self.search_type
 
     def to_dict(self) -> dict[str, Any]:
@@ -136,12 +136,12 @@ class SemanticSearcher:
                     similarity_score = 1.0  # Perfect match
                 elif distance == float("inf"):
                     similarity_score = 0.0  # No match
-                elif self.config.rag.vectorstore.distance_metric == "cosine":
-                    # For cosine distance: similarity = 1 - distance
+                elif self.vector_store.distance_metric in ("cosine", "ip"):
+                    # The vectors have the length 1, so the inner product is the cosine
                     # More intuitive: 0.8 means 80% similar
                     similarity_score = max(0.0, 1.0 - distance)
                 else:
-                    # Fallback for other metrics (L2, IP): use exponential decay
+                    # L2: use exponential decay
                     import math
 
                     similarity_score = math.exp(-distance)
@@ -365,16 +365,13 @@ class KeywordSearcher:
         return tokens
 
     @timer
-    def search(
-        self, query: str, k: int = 5, score_threshold: float = 0.0, metadata_filter: dict[str, Any] | None = None
-    ) -> list[SearchResult]:
+    def search(self, query: str, k: int = 5, metadata_filter: dict[str, Any] | None = None) -> list[SearchResult]:
         """
-        Perform keyword search using BM25.
+        Perform keyword search using BM25. Only a passage with a word of the question is a result.
 
         Args:
             query: Search query text
             k: Number of results to return
-            score_threshold: Minimum BM25 score threshold
             metadata_filter: Optional metadata filter
 
         Returns:
@@ -401,7 +398,8 @@ class KeywordSearcher:
 
         results_with_scores = []
         for i, score in enumerate(scores):
-            if score >= score_threshold:
+            # The score doesn't tell: it is 0 or less for a word that half of the passages have
+            if any(token in self.bm25.doc_freqs[i] for token in query_tokens):
                 # Apply metadata filter
                 if metadata_filter:
                     doc_metadata = self.document_metadata[i]
@@ -421,7 +419,7 @@ class KeywordSearcher:
         results_with_scores.sort(key=lambda x: x.score, reverse=True)
         results = results_with_scores[:k]
 
-        log_debug(f"Keyword search returned {len(results)} results above threshold {score_threshold}", self.config)
+        log_debug(f"Keyword search returned {len(results)} results", self.config)
         return results
 
     def _matches_filter(self, metadata: dict[str, Any], filter_dict: dict[str, Any]) -> bool:
@@ -900,7 +898,6 @@ class MMRSearcher:
             result = candidates[idx]
             # Update score
             result.score = relevance_scores[idx]
-            result.search_type = "mmr"
             selected_results.append(result)
 
         return selected_results

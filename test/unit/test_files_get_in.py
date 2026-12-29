@@ -7,6 +7,7 @@ temporary folder. Only the embedding model is faked.
 import base64
 import ctypes
 import sys
+import time
 
 import chromadb
 import docx
@@ -292,3 +293,29 @@ def test_a_file_attached_to_a_chat_is_read_in_the_same_way(folder):
         None,
         "Failed to parse file: Files of the kind .exe are not supported",
     ]
+
+
+def test_one_pdf_is_read_at_a_time(folder, ingest, monkeypatch):
+    """PyMuPDF doesn't support several threads: "doing so may cause incorrect behaviour or even crash Python itself"."""
+    for number in range(4):
+        with fitz.open() as pdf:
+            pdf.new_page().insert_text((50, 50), f"Page of the book number {number}, long enough to be a passage.")
+            pdf.save(folder / f"{number}.pdf")
+    opened, most = [], 0
+
+    class Opened(fitz.Document):
+        def __init__(self, *args):
+            nonlocal most
+            super().__init__(*args)
+            opened.append(self)
+            most = max(most, len(opened))
+            time.sleep(0.05)
+
+        def close(self):
+            opened.remove(self)
+            super().close()
+
+    monkeypatch.setattr(fitz, "open", Opened)
+
+    assert ingest(folder).added == 4
+    assert most == 1

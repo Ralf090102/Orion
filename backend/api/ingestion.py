@@ -83,6 +83,7 @@ def _ingest(request: IngestRequest, config: OrionConfig, wait: bool = False) -> 
         clear_existing=request.clear_existing,
         recursive=request.recursive,
         wait=wait,
+        together_with=request.together_with,
     )
     reset_retriever()  # to pick up the new documents
     return IngestResponse(

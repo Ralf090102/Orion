@@ -113,6 +113,8 @@ class FakeEmbeddings:
 class FakeStore:
     """Chroma's response shapes. The name of a passage is its id and its text."""
 
+    distance_metric = "cosine"
+
     def __init__(self, passages):
         self.passages = passages
         self.collection = SimpleNamespace(get=self._get)

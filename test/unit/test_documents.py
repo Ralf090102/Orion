@@ -234,6 +234,26 @@ def test_clear_existing_keeps_the_old_version_of_a_file_that_fails(config, folde
     assert files(config) == [str(folder / "bad.txt"), str(folder / "good.txt")]
 
 
+@pytest.mark.parametrize("first_is", ["empty", "damaged", "good"])
+def test_clear_existing_with_several_folders(config, folder, first_is):
+    """Each folder is an ingest of its own. The first that brings something in clears, and leaves the others alone."""
+    first, second = folder / "first", folder / "second"
+    for path in (folder / "first old" / "old.txt", first / "gone.txt", second / "gone.txt", second / "good.txt"):
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(price_list(price=25))
+    ingest_documents(folder, config)
+    for path in (first / "gone.txt", second / "gone.txt"):
+        path.unlink()
+    if first_is != "empty":
+        (first / "new.txt").write_text(price_list(price=30) if first_is == "good" else "")
+
+    ingest_documents(first, config, clear_existing=True, together_with=[second])
+    ingest_documents(second, config, clear_existing=True, together_with=[first])
+
+    of_the_first = {"empty": first / "gone.txt", "damaged": first / "gone.txt", "good": first / "new.txt"}[first_is]
+    assert files(config) == [str(of_the_first), str(second / "good.txt")]
+
+
 def test_clear_existing_reads_every_file_again(config, folder):
     (folder / "prices.txt").write_text(price_list(price=10))
     ingest_documents(folder, config)
@@ -299,6 +319,14 @@ def test_the_watcher_replaces_an_edited_file(watched, config, folder):
 
     assert watched.until_done() == {"prices.txt"}
     assert not [text for text in texts(config) if "costs 10 euros" in text]
+
+
+def test_the_watcher_follows_to_another_collection(watched, config, folder):
+    config.rag.vectorstore.collection_name = "another"
+    create_vector_store(config)
+    (folder / "new.txt").write_text(price_list(price=25))
+
+    assert watched.until_done() == {"new.txt"}
 
 
 def test_the_watcher_sees_a_file_that_is_saved_by_replacing_it(watched, config, folder):
