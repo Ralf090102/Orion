@@ -1,6 +1,6 @@
 # Board
 
-## v2: building (sequential)
+## v2: merged on 2026-12-29, two checks open (sequential)
 
 | Ticket | Status | Depends on | Wave | Evidence |
 |---|---|---|---|---|
@@ -159,11 +159,12 @@
 
 ### 13-smoke-run
 2026-12-29. Details in [`evidence/smoke.md`](v2/evidence/smoke.md), before and after in [`evidence/summary.md`](v2/evidence/summary.md).
-- **Backup first:** 12 files, 8,591,969 bytes, each the same as the original, and its chat database opens. It stays until the user says that it may go.
+- **Backup first:** 12 files, 8,591,969 bytes, each the same as the original, and its chat database opens. Deleted on 2026-12-29 on the user's word, after the installed data was checked once more.
 - **Installed over 0.1.2:** the app reports 0.2.0. The chat reads the same (compared by fingerprint), 6 documents and 829 passages as before, cosine as before. 40 messages and 4 traces of deleted chats are gone.
 - **Nothing was ingested again:** the folder of the 6 documents no longer exists. They stay, marked "File not found".
 - **The walk** through the installed window, by script: add, edit, delete, a question with and one without an answer in the documents, stop, a setting over a restart, reset, Ollama off and on, offline. All as expected.
 - **The commands in "Testing Orion from outside"** were run as written in a fresh PowerShell.
 - **On the bundled Python,** which has newer libraries: all 582 tests, and the checks of tickets 03 and 06 to 12.
 - **Bug sweep** over the whole version, then over its fixes: 18 findings, all fixed, each with a test that failed first. The installer was then built again and installed.
-- **Open:** two chats at once in the installed app, and the time to the first word after three starts. Both need the graphics card, which a game was using. Then the user's look at the app.
+- **Open:** two chats at once in the installed app, and the time to the first word after three starts. Both need the graphics card, which a game was using.
+- **The user looked at the installed app** on 2026-12-29: good. Then "ship" on `0689d4a`, merged as `0dd1fb6`.
