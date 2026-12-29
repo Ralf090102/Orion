@@ -5,9 +5,9 @@
 	import { goto } from "$app/navigation";
 	import { base } from "$app/paths";
 	import { page } from "$app/state";
-	import { browser } from "$app/environment";
 
 	import { error } from "$lib/stores/errors";
+	import { askReadiness, isBackendConnected, watchReadiness } from "$lib/stores/readiness.svelte";
 	import { createSettingsStore } from "$lib/stores/settings";
 	import { loading } from "$lib/stores/loading";
 
@@ -29,10 +29,6 @@
 
 	let { data = $bindable(), children } = $props();
 	
-	// Backend connectivity state
-	let backendConnected = $state(true);
-	let backendCheckInterval: ReturnType<typeof setInterval> | null = null;
-
 	// In the desktop app: the shell's own backend, until it runs. Nothing else of the
 	// page is shown before that, so nothing asks for anything.
 	let service = $state(data.service);
@@ -163,6 +159,7 @@
 				)[0];
 				targetId = topmost.id;
 			} else {
+				if (!(await askReadiness())) return; // said above the box, and no empty chat is left behind
 				const response = await fetch(`${BACKEND_URL}/api/chat/sessions`, {
 					method: "POST",
 					headers: { "Content-Type": "application/json" },
@@ -197,24 +194,11 @@
 
 	onDestroy(() => {
 		clearTimeout(errorToastTimeout);
-		if (backendCheckInterval) {
-			clearInterval(backendCheckInterval);
-		}
 	});
 
-	// Check backend connectivity
-	async function checkBackendHealth() {
-		if (!browser) return;
-		try {
-			const response = await fetch(`${BACKEND_URL}/health`, {
-				method: 'GET',
-				signal: AbortSignal.timeout(3000),
-			});
-			backendConnected = response.ok;
-		} catch {
-			backendConnected = false;
-		}
-	}
+	onMount(() => {
+		if (!waitsForService) return watchReadiness();
+	});
 
 	$effect(() => {
 		if ($error) onError();
@@ -277,10 +261,6 @@
 
 	onMount(async () => {
 		if (waitsForService) return;
-
-		// Check backend connectivity immediately and periodically
-		await checkBackendHealth();
-		backendCheckInterval = setInterval(checkBackendHealth, 10000); // Check every 10s
 
 		if (page.url.searchParams.has("model")) {
 			await settings
@@ -435,7 +415,7 @@
 	
 	<!-- Backend/update status banners -->
 	<div class="fixed top-0 left-0 right-0 z-50 flex flex-col">
-		{#if !backendConnected}
+		{#if !isBackendConnected()}
 			<div class="bg-amber-500 text-black px-4 py-2 text-center text-sm font-medium shadow-lg">
 				<span class="mr-2">⚠️</span>
 				Backend not connected.

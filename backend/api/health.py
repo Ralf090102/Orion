@@ -8,20 +8,18 @@ import logging
 
 from fastapi import APIRouter, Depends, HTTPException, status
 
-from backend.dependencies import (
-    get_config_dependency,
-    get_database_stats,
-    get_retriever_dependency,
-)
+from backend import dependencies
+from backend.dependencies import get_config_dependency, get_database_stats
 from backend.metrics import metrics_collector
 from backend.models.ingestion import (
     FormatsResponse,
     KnowledgeBaseStats,
+    ReadyResponse,
     StatusResponse,
 )
 from src.core.ingest import get_supported_formats
-from src.core.llm import check_ollama_connection
-from src.retrieval.retriever import OrionRetriever
+from src.core.llm import OllamaNotReadyError, check_ollama_connection, require_model
+from src.retrieval.vector_store import create_vector_store
 from src.utilities.config import OrionConfig
 
 logger = logging.getLogger(__name__)
@@ -58,10 +56,7 @@ async def health_check():
     description="Comprehensive system status including KB stats, GPU, and Ollama",
     tags=["Health"],
 )
-async def get_status(
-    config: OrionConfig = Depends(get_config_dependency),
-    retriever: OrionRetriever = Depends(get_retriever_dependency),
-):
+def get_status(config: OrionConfig = Depends(get_config_dependency)):
     """
     Get comprehensive system status.
 
@@ -73,17 +68,16 @@ async def get_status(
 
     Args:
         config: Configuration instance (injected)
-        retriever: Retriever instance (injected)
 
     Returns:
         StatusResponse with complete system information
     """
     try:
         # Get knowledge base stats from vector store
-        kb_stats_raw = retriever.vector_store.get_collection_stats()
+        kb_stats_raw = create_vector_store(config=config).get_collection_stats()
 
         kb_stats = KnowledgeBaseStats(
-            total_chunks=kb_stats_raw.get("total_chunks", 0),
+            total_chunks=kb_stats_raw.get("document_count", 0),
             unique_files=kb_stats_raw.get("unique_files", 0),
             collection_name=kb_stats_raw.get("collection_name", ""),
             persist_directory=kb_stats_raw.get("persist_directory", ""),
@@ -92,7 +86,6 @@ async def get_status(
 
     except Exception as e:
         logger.error(f"Failed to get knowledge base stats: {e}")
-        # Return empty stats if retriever not initialized
         kb_stats = KnowledgeBaseStats()
 
     # Check GPU availability — always probe hardware regardless of config.gpu.enabled
@@ -300,67 +293,34 @@ async def get_db_stats():
 # ========== READINESS CHECK ==========
 @router.get(
     "/api/ready",
+    response_model=ReadyResponse,
     summary="Readiness check",
-    description="Check if all services are ready (Ollama, vector store, etc.)",
+    description="What an answer needs, and whether it is there: the search models, Ollama and its model",
     tags=["Health"],
 )
-async def readiness_check(
-    config: OrionConfig = Depends(get_config_dependency),
-):
+def readiness_check(config: OrionConfig = Depends(get_config_dependency)):
     """
-    Readiness check for all services.
+    Tell whether a question can be answered now.
 
-    Checks if the system is fully ready to handle requests:
-    - Ollama connection
-    - Vector store availability
-    - Required models loaded
-
-    Args:
-        config: Configuration instance (injected)
+    Ollama is asked each time, which takes 0.01 seconds, or 0.8 if it is off.
 
     Returns:
-        Readiness status and details
+        ReadyResponse. While the search models are loading, a question can be sent, and waits. Without
+        them, it is answered without the documents.
     """
-    ready = True
-    checks = {}
-
-    # Check Ollama
+    models, models_error = dependencies.search_models
+    problem = None
     try:
-        ollama_ok = check_ollama_connection()
-        checks["ollama"] = "ready" if ollama_ok else "unavailable"
-        if not ollama_ok and config.system.require_ollama:
-            ready = False
-    except Exception as e:
-        checks["ollama"] = f"error: {str(e)}"
-        if config.system.require_ollama:
-            ready = False
-
-    # Check vector store
-    try:
-        # Try to get a retriever instance (will lazy-load if needed)
-        from backend.dependencies import get_retriever_dependency
-
-        get_retriever_dependency(config)
-        checks["vector_store"] = "ready"
-    except Exception as e:
-        checks["vector_store"] = f"error: {str(e)}"
-        ready = False
-
-    # Check session manager
-    try:
-        from backend.dependencies import get_session_manager_dependency
-
-        get_session_manager_dependency()
-        checks["session_manager"] = "ready"
-    except Exception as e:
-        checks["session_manager"] = f"error: {str(e)}"
-        # Session manager failure is not critical
-
-    return {
-        "ready": ready,
-        "status": "ready" if ready else "not_ready",
-        "checks": checks,
-    }
+        require_model(config.rag.llm.model)
+    except OllamaNotReadyError as e:
+        problem = e.code
+    return ReadyResponse(
+        models=models,
+        models_error=models_error,
+        ollama="off" if problem == "ollama_off" else "running",
+        model={"ollama_off": None, "model_missing": "missing"}.get(problem, "installed"),
+        model_name=config.rag.llm.model,
+    )
 
 
 # ========== METRICS ==========

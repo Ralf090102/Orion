@@ -17,6 +17,7 @@ from fastapi import WebSocket, WebSocketDisconnect
 from backend.models.chat import WebSocketMessage
 from backend.running_answers import ChatIsAnsweringError, answering, stop_answer
 from backend.streaming_queue import ThreadSafeEventQueue
+from src.core.llm import OllamaNotReadyError, require_model
 from src.generation.generate import AnswerGenerator, GenerationResult
 from src.generation.session_manager import SessionManager
 from src.utilities.config import OrionConfig
@@ -142,7 +143,7 @@ class ChatWebSocketHandler:
             self.connected = False
             logger.info(f"Client of session {self.session_id} is gone: {e!r}")
 
-    async def send_error(self, error_message: str, code: int = 500, request_id: str | None = None):
+    async def send_error(self, error_message: str, code: int | str = 500, request_id: str | None = None):
         """
         Send an error message to the client.
 
@@ -267,6 +268,7 @@ Reply with ONLY the title, nothing else. No quotes, no explanations."""
         request_id = new_request_id()
         try:
             async with answering(self.session_id) as answer:
+                await asyncio.to_thread(require_model, self.config.rag.llm.model)
                 await self.send_message("started", request_id=request_id)
                 start_time = time.time()
                 rag_mode, question = await self._read_question(message, options or {})
@@ -325,6 +327,8 @@ Reply with ONLY the title, nothing else. No quotes, no explanations."""
 
         except ChatIsAnsweringError as e:
             await self.send_error(str(e), code=409)
+        except OllamaNotReadyError as e:
+            await self.send_error(str(e), code=e.code)
         except Exception as e:
             logger.error(f"Failed to process message: {e}", exc_info=True)
             await self.send_error(f"Failed to process message: {str(e)}", request_id=request_id)
@@ -491,8 +495,11 @@ async def chat_websocket_endpoint(
             "type": "token",         # "started" first, then "sources", "metadata", "done" or "error"
             "content": "Machine",     # token content (for type="token")
             "data": {...},            # additional data
-            "request_id": "..."       # the answer it belongs to; the title and a refusal (409) have none
+            "request_id": "..."       # the answer it belongs to; the title and a refusal have none
         }
+
+    A refused question isn't saved. The error's data.code is 409 while the chat is still answering,
+    "ollama_off" or "model_missing".
 
     An answer goes on, and is saved, when the socket closes. A chat takes one question at a time, and
     is free as soon as its answer is stopped. "done" has data.stopped, and also goes to the socket

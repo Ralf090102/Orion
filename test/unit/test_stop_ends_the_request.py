@@ -22,10 +22,15 @@ class FakeOllama(BaseHTTPRequestHandler):
         self.rfile.read(int(self.headers["Content-Length"]))
         self.server.asked.set()
         self.send_response(200)
+        if self.server.ends_early:
+            self.send_header("Content-Length", "100000")
         self.end_headers()
         try:
             for word in self.server.words:
                 self.wfile.write(json.dumps({"message": {"role": "assistant", "content": word}}).encode() + b"\n")
+            if self.server.ends_early:
+                self.close_connection = True
+                return
             self.connection.settimeout(3)
             self.connection.recv(1)  # returns when the client closes the connection
             self.server.client_gone.set()
@@ -43,6 +48,7 @@ class FakeOllama(BaseHTTPRequestHandler):
 def ollama(monkeypatch):
     server = ThreadingHTTPServer(("127.0.0.1", 0), FakeOllama)
     server.words, server.asked, server.client_gone = [], threading.Event(), threading.Event()
+    server.ends_early = False
     threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
     monkeypatch.setenv("OLLAMA_HOST", f"127.0.0.1:{server.server_port}")
     yield server
@@ -98,3 +104,18 @@ def test_no_word_is_passed_on_after_a_stop(ollama):
         ask(stop, hear)
 
     assert heard == ["Be"]
+
+
+def test_the_error_says_that_ollama_ended_or_is_off(ollama):
+    """And not "[WinError 10054] An existing connection was forcibly closed by the remote host"."""
+    ollama.words, ollama.ends_early = ["Be", "cause"], True
+    heard = []
+    with pytest.raises(Exception, match="^Ollama stopped before the answer was complete$"):
+        ask(None, heard.append)
+    assert heard == ["Be", "cause"]
+
+    ollama.shutdown()
+    ollama.server_close()
+    for stream in (True, False):
+        with pytest.raises(Exception, match="^Ollama isn't running. Start it and try again.$"):
+            ask(None, heard.append, stream)

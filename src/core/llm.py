@@ -277,6 +277,39 @@ def generate_response(
         return "[Error: Failed to generate response]"
 
 
+OLLAMA_IS_OFF = "Ollama isn't running. Start it and try again."
+
+
+class OllamaNotReadyError(Exception):
+    """No answer is possible, since Ollama is off ("ollama_off") or doesn't have the model ("model_missing")."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+def require_model(model: str) -> None:
+    """
+    Ask Ollama if it is there and has this model. Each time anew: 0.01 seconds, or 0.8 if it is off.
+
+    Raises:
+        OllamaNotReadyError: If not. Any other trouble is left to the answer, which then says what it is.
+    """
+    client = ollama.Client(verify=_tls_context(), timeout=httpx.Timeout(1.1, connect=0.8))
+    try:
+        client.show(model)
+    except (httpx.ReadTimeout, ValueError):
+        pass  # it is there, but busy, or says something that the library can't read
+    except (ConnectionError, httpx.TransportError) as e:
+        raise OllamaNotReadyError("ollama_off", OLLAMA_IS_OFF) from e
+    except ollama.ResponseError as e:
+        if e.status_code == 404:
+            message = f"The model {model} isn't installed. Run: ollama pull {model}"
+            raise OllamaNotReadyError("model_missing", message) from e
+    finally:
+        client._client.close()
+
+
 class AnswerStoppedError(Exception):
     """The answer was stopped before it was complete."""
 
@@ -408,4 +441,8 @@ class OllamaClient:
                 raise AnswerStoppedError() from e
             if isinstance(e, ollama.ResponseError):
                 raise Exception(f"Ollama API error: {e}")
+            if isinstance(e, (ConnectionError, httpx.ConnectError)):  # the second while streaming
+                raise Exception(OLLAMA_IS_OFF) from e
+            if isinstance(e, httpx.TransportError):
+                raise Exception("Ollama stopped before the answer was complete") from e
             raise Exception(f"LLM generation failed: {e}")

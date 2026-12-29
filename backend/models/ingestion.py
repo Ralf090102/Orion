@@ -6,6 +6,7 @@ and file format information.
 """
 
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -295,6 +296,16 @@ class KnowledgeBaseStats(BaseModel):
                 "last_updated": "2026-01-25T14:30:00",
             }
         }
+
+
+class ReadyResponse(BaseModel):
+    """What an answer needs, and whether it is there."""
+
+    models: Literal["loading", "ready", "failed"] = Field(..., description="The models that search the documents")
+    models_error: str | None = Field(default=None, description="Why they failed. They are tried again by themselves")
+    ollama: Literal["running", "off"] = Field(..., description="Asked just now")
+    model: Literal["installed", "missing"] | None = Field(..., description="The language model. Unknown if Ollama is off")
+    model_name: str = Field(..., description="Name of the language model")
 
 
 class StatusResponse(BaseModel):

@@ -13,8 +13,8 @@ export interface WebSocketChatOptions {
 	onSources?: (sources: ChatSource[], requestId: string) => void;
 	onGrounding?: (grounding: Grounding, requestId: string) => void;
 	onDone?: (requestId: string, stopped: boolean) => void;
-	// Without a request id, the server didn't take the question
-	onError?: (error: string, requestId?: string) => void;
+	// Without a request id, the server didn't take the question. The code says why, if it is about Ollama.
+	onError?: (error: string, requestId?: string, code?: "ollama_off" | "model_missing" | number) => void;
 	onConnect?: () => void;
 	onDisconnect?: () => void;
 	onTitleGenerated?: (title: string) => void;
@@ -64,7 +64,7 @@ export class WebSocketChat {
 						this.options.onDone?.(data.request_id, data.data?.stopped === true);
 					} else if (data.type === 'error') {
 						// Error from backend. No "done" follows it.
-						this.options.onError?.(data.content || 'Unknown error', data.request_id ?? undefined);
+						this.options.onError?.(data.content || 'Unknown error', data.request_id ?? undefined, data.data?.code);
 					} else if (data.type === 'connected') {
 						// Connection acknowledged
 						console.log('[WebSocket] Connected to server');

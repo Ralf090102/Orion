@@ -4,6 +4,7 @@
 	import { onDestroy, untrack } from "svelte";
 	import { page } from "$app/state";
 	import { error } from "$lib/stores/errors";
+	import { askReadiness, noteRefusal } from "$lib/stores/readiness.svelte";
 	import { findCurrentModel } from "$lib/utils/models";
 	import type { Message, MessageFile } from "$lib/types/Message";
 	import file2base64 from "$lib/utils/file2base64";
@@ -265,14 +266,15 @@
 				if (stopped) change(answer.id, { stopped });
 				if (answer.id === current) endCurrent();
 			},
-			onError: (text, requestId) => {
+			onError: (text, requestId, code) => {
 				console.error('[WebSocket] Error:', text);
 				const answer = requestId ? answerOf(requestId) : undefined;
 				if (answer) {
 					change(answer.id, { error: text });
 					if (answer.id === current) endCurrent();
 				} else {
-					$error = text;
+					if (typeof code === 'string') noteRefusal(code); // said above the box
+					else $error = text;
 					giveBack();
 				}
 			},
@@ -393,6 +395,11 @@
 
 		retrying = true;
 		try {
+			if (!(await askReadiness())) {
+				// The answer that is there stays. A changed question isn't lost.
+				if (payload.content) draft = [payload.content, draft].filter(Boolean).join('\n');
+				return;
+			}
 			const response = await fetch(
 				`${BACKEND_URL}/api/chat/sessions/${page.params.id}/messages/last`,
 				{ method: 'DELETE' }

@@ -15,8 +15,8 @@
 | 09-nothing-found | done | 05, 08 | 6 | [below](#09-nothing-found) |
 | 10-settings | done | 07, 09 | 7 | [below](#10-settings) |
 | 11-models-once | done | 10 | 8 | [below](#11-models-once) |
-| 12-ollama-messages | building | 11 | 9 | |
-| 13-smoke-run | ready | all | 10 | |
+| 12-ollama-messages | done | 11 | 9 | [below](#12-ollama-messages) |
+| 13-smoke-run | building | all | 10 | |
 
 `ready` = specified and buildable once its dependencies are `done`. v1 is the app up to `a2dfd52` (tag `pre-v2`), built before this folder existed.
 
@@ -144,3 +144,15 @@
 - **Lyra:** all 108 questions give the same vectors, passages and scores with the models loaded the old and the new way, in one process. Between two runs of Lyra one question more was found, which is the usual noise.
 - **What an incomplete download does,** with each file taken away once: without the weights, the configuration or the pooling file, loading fails, and the model is downloaded again. Without `modules.json` or `sentence_bert_config.json` the embedding model loads without an error and gives other vectors, so these two are looked for first.
 - **The tests notice:** 24 rules broken one at a time, 23 make a test fail. The other one, the length limit of the reranker, was there before and equals the model's own. `test/unit/test_models_loaded_once.py`, `test/api/test_settings.py`. 492 tests pass.
+
+### 12-ollama-messages
+2026-12-29. Real API processes on temporary folders, with an Ollama of the check's own on another port, started and ended by the script. "Missing" is that Ollama with an empty model folder.
+- **`/api/ready`:** every value of every field seen. 0.8 to 1.06 s with Ollama off, 0.01 to 0.03 s otherwise. Asked 134 times during an answer, the slowest took 0.05 s.
+- **Refused:** off through the socket, `/message`, `/api/ask` and `/api/ask/stream` gives `ollama_off` after 0.80 to 0.83 s, a missing model gives `model_missing` within 0.02 s. No message is saved.
+- **Changes count at once:** Ollama started after a refusal, and the next question is answered. Ended after an answer, and the next question is refused after 0.81 s.
+- **Ollama ends in the middle of an answer:** the words so far and "Ollama stopped before the answer was complete" are saved, and are there after a reload.
+- **The page,** [light and dark, wide and narrow](v2/evidence/12-ollama-messages.png): the four messages. Question and file are back in the box, on the home page and in a chat. "Try again" sends both, and the answer uses the file. On the home page no chat is left behind. Retry and Edit with Ollama off keep the old answer. The command for a missing model is copied. Each message goes away within 5 s of its cause (limit 10).
+- **Models that can't load:** the reason is shown, "Open logs" opens the folder (with a stand-in for the desktop shell, see the backlog on `isTauri()`), a question is still answered with "Search failed", and the models load by themselves 4.5 s after the cause is gone. A question sent during "Getting ready…" waits and is answered from the document.
+- **Voice:** the message is shown, the next question is sent, and it is answered once Ollama runs. The microphone and the speech recognition were stand-ins.
+- **"Backend not connected"** comes 5 s after the API ends and goes within 4.5 s of its start.
+- **The tests notice:** 23 rules broken one at a time, 23 make a test fail. `test/unit/test_ollama_is_asked_first.py`, `test/api/test_ollama_messages.py`, `test/api/test_health.py`. 504 tests pass. The type errors of the frontend are 82, as before.

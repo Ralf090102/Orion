@@ -8,6 +8,7 @@
 
 	import ChatWindow from "$lib/components/chat/ChatWindow.svelte";
 	import { ERROR_MESSAGES, error } from "$lib/stores/errors";
+	import { askReadiness } from "$lib/stores/readiness.svelte";
 	import { pendingMessage } from "$lib/stores/pendingMessage";
 	import { useSettingsStore } from "$lib/stores/settings.js";
 	import { findCurrentModel } from "$lib/utils/models";
@@ -26,8 +27,16 @@
 	import { BACKEND_URL } from '$lib/utils/backendUrl';
 
 	async function createConversation(message: string) {
+		// Back into the box, where its files still are
+		const giveBack = () => (draft = [message, draft].filter(Boolean).join("\n"));
 		try {
 			$loading = true;
+
+			// A refused question would leave an empty chat behind
+			if (!(await askReadiness())) {
+				giveBack();
+				return;
+			}
 
 			// Create a new session using FastAPI backend
 			const createSessionRes = await fetch(`${BACKEND_URL}/api/chat/sessions`, {
@@ -66,6 +75,7 @@
 		} catch (err) {
 			error.set((err as Error).message || ERROR_MESSAGES.default);
 			console.error(err);
+			giveBack();
 		} finally {
 			$loading = false;
 		}

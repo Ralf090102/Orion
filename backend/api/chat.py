@@ -18,6 +18,7 @@ from backend.dependencies import (
     get_config_dependency,
     get_generator_dependency,
     get_session_manager_dependency,
+    require_ollama,
 )
 from backend.models.chat import (
     ChatRequest,
@@ -468,6 +469,7 @@ async def delete_all_sessions(
 @router.post(
     "/api/chat/sessions/{session_id}/message",
     response_model=ChatResponse,
+    dependencies=[Depends(require_ollama)],
     summary="Send chat message",
     description="Send a message to the chat session and receive response (non-streaming)",
     tags=["Chat"],
@@ -498,7 +500,8 @@ async def send_message(
         ChatResponse with assistant's reply
 
     Raises:
-        HTTPException: If session not found, the chat is still answering (409) or generation fails
+        HTTPException: If session not found, the chat is still answering (409), Ollama is off or lacks
+            the model (503) or generation fails
     """
     try:
         start_time = time.time()

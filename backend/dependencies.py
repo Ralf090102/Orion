@@ -8,6 +8,7 @@ Uses singleton pattern for heavy components (retriever, generator).
 import logging
 import os
 import threading
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Optional, TypeVar
@@ -15,6 +16,7 @@ from typing import TYPE_CHECKING, Optional, TypeVar
 from fastapi import Depends, HTTPException, status
 
 from backend import saved_settings
+from src.core.llm import OllamaNotReadyError, require_model
 from src.generation.generate import AnswerGenerator
 from src.generation.session_manager import SessionManager, get_session_manager
 from src.retrieval.retriever import OrionRetriever
@@ -108,6 +110,10 @@ _retriever: OrionRetriever | None = None
 _generator: AnswerGenerator | None = None
 _tts_manager: Optional["UnifiedTTSManager"] = None  # Forward reference for lazy import
 
+# For /api/ready: "loading", "ready" or "failed", and the reason of the last
+search_models: tuple[str, str | None] = ("loading", None)
+WARM_UP_AGAIN_SECONDS = 3
+
 if TYPE_CHECKING:
     # Import for type checkers only (avoids runtime import side-effects)
     from src.utilities.tts.tts_manager import UnifiedTTSManager
@@ -165,21 +171,28 @@ def warm_up_retriever_background() -> None:
     ingest that comes earlier waits for the same load rather than starting a
     second one: see src/retrieval/loaded_models.py.
 
-    Best-effort: any failure here is logged and swallowed. The first real
-    query then loads what is missing, and says what is wrong.
+    If it fails, search_models has the reason, for the page to show, and it is
+    tried again every few seconds: the first start may be without the internet,
+    or a setting names a model that doesn't exist. A query doesn't wait for
+    that. It tries by itself, and says what is wrong.
     """
 
     def _warm() -> None:
-        if _retriever is None:
-            logger.info("Skipping retriever warm-up: retriever was not constructed at startup")
-            return
-        try:
-            logger.info("Warming up retriever in background (embedding model, reranker, vector store)...")
-            _retriever.warm_up()
-            logger.info("✅ Retriever warm-up complete")
-        except Exception as e:
-            logger.warning(f"Retriever warm-up failed, will lazy-load on first query instead: {e}")
+        global search_models
+        while _retriever is not None:  # another one after a changed setting, and none at the end
+            try:
+                logger.info("Warming up retriever in background (embedding model, reranker, vector store)...")
+                _retriever.warm_up()
+                logger.info("✅ Retriever warm-up complete")
+                search_models = ("ready", None)
+                return
+            except Exception as e:
+                logger.warning(f"Retriever warm-up failed, trying again in {WARM_UP_AGAIN_SECONDS} s: {e}")
+                search_models = ("failed", str(e))
+            time.sleep(WARM_UP_AGAIN_SECONDS)
 
+    global search_models
+    search_models = ("loading", None)
     threading.Thread(target=_warm, name="orion-retriever-warmup", daemon=True).start()
 
 
@@ -274,6 +287,19 @@ def get_generator_dependency(config: OrionConfig = Depends(get_config_dependency
         _generator, lambda: AnswerGenerator(config=config, retriever=retriever), "Generator service unavailable"
     )
     return _generator
+
+
+def require_ollama(config: OrionConfig = Depends(get_config_dependency)) -> None:
+    """
+    Dependency: gate a route that needs an answer from the language model.
+
+    Raises:
+        HTTPException: 503 with a code if Ollama is off or doesn't have the model
+    """
+    try:
+        require_model(config.rag.llm.model)
+    except OllamaNotReadyError as e:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail={"code": e.code, "message": str(e)})
 
 
 # ========== OPTIONAL: API KEY AUTHENTICATION ==========

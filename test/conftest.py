@@ -33,22 +33,8 @@ from src.retrieval.search import MMRSearcher
 from src.utilities.config import OrionConfig
 
 
-class FakeVectorStore:
-    def get_collection_stats(self):
-        return {
-            "total_chunks": 0,
-            "unique_files": 0,
-            "collection_name": "test-collection",
-            "persist_directory": "test",
-            "file_type_distribution": {},
-        }
-
-
 class FakeRetriever:
     """Stand-in for OrionRetriever with no ChromaDB/embedding-model dependency."""
-
-    def __init__(self):
-        self.vector_store = FakeVectorStore()
 
 
 class FakeSessionManager:
@@ -80,6 +66,12 @@ def _reset_metrics():
     metrics_collector.reset()
     yield
     metrics_collector.reset()
+
+
+@pytest.fixture(autouse=True)
+def _ollama_has_every_model(monkeypatch):
+    """What the server asks before each answer (require_model in src/core/llm.py) isn't sent to this computer's Ollama."""
+    monkeypatch.setattr("ollama.Client.show", lambda self, model: None)
 
 
 @pytest.fixture

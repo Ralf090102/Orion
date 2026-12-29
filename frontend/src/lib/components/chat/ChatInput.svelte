@@ -54,6 +54,7 @@
 		if (!e.target) return;
 		const target = e.target as HTMLInputElement;
 		const selected = Array.from(target.files ?? []);
+		target.value = ""; // otherwise the browser says nothing when the same file is chosen again
 		if (selected.length === 0) return;
 		files = [...files, ...selected];
 		await tick();

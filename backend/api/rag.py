@@ -19,6 +19,7 @@ from backend.dependencies import (
     get_config_dependency,
     get_generator_dependency,
     get_retriever_dependency,
+    require_ollama,
 )
 from backend.models.rag import (
     AskRequest,
@@ -174,6 +175,7 @@ async def query_knowledge_base(
 @router.post(
     "/api/ask",
     response_model=AskResponse,
+    dependencies=[Depends(require_ollama)],
     summary="RAG question answering",
     description="Answer questions using RAG (retrieval + LLM generation)",
     tags=["RAG"],
@@ -202,7 +204,7 @@ async def ask_question(
         AskResponse with answer, sources, and optional timing breakdown
 
     Raises:
-        HTTPException: If generation fails or knowledge base is empty
+        HTTPException: If generation fails or knowledge base is empty. 503 if Ollama is off or lacks the model
     """
     try:
         start_time = time.time()
@@ -305,6 +307,7 @@ async def ask_question(
 # ========== STREAMING RAG ASK ==========
 @router.post(
     "/api/ask/stream",
+    dependencies=[Depends(require_ollama)],
     summary="Streaming RAG response",
     description="Stream answer tokens in real-time (Server-Sent Events)",
     tags=["RAG"],
@@ -337,7 +340,7 @@ async def ask_stream(
         StreamingResponse with SSE events
 
     Raises:
-        HTTPException: If streaming fails
+        HTTPException: 503 if Ollama is off or lacks the model. Later errors come as an event.
     """
 
     async def event_generator():

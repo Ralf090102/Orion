@@ -98,3 +98,9 @@ The numbers R1 to R16 in the tickets are the rows of that review.
 - 2026-12-29, 11: two files outside its list. `src/retrieval/loaded_models.py` is new and keeps the loaded models, because one lock has to guard both kinds: the embedding model and the reranker can't load at the same time either. In `backend/api/settings.py` one name changed, since a reset now reaches chat by itself.
 - 2026-12-29, 11: before a download, one short request asks whether huggingface.co can be reached. Without it the message about the first start came after 25 to 72 seconds of retries.
 - 2026-12-29, 11: models are no longer updated by themselves. Each start used to ask for a newer version, which would not have fitted the vectors in the index.
+- 2026-12-29, 12: one file outside its list, `backend/models/ingestion.py`, which describes the new answer of `/api/ready`. The old fields (`ready`, `status`, `checks`) are gone; nothing read them.
+- 2026-12-29, 12: Orion tries to load the search models again every 3 seconds after a failure. Otherwise "failed" would stay until a restart, and the ticket wants a message to go away within 10 seconds of its cause.
+- 2026-12-29, 12: when Ollama ends in the middle of an answer, the error says so. Before, it was the text of the network library.
+- 2026-12-29, 12: the messages above the box covered the last answer and its Retry button, so the chat now leaves as much room as the box needs.
+- 2026-12-29, 12: the same file can be attached twice in a row. Before, the second time did nothing, which mattered once a refused question came back.
+- 2026-12-29, 12: `/api/status` always said there were no documents, because it asked the index for a function that doesn't exist. A stand-in in the tests hid it. It now shows the real numbers.
