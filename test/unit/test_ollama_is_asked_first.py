@@ -11,7 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from src.core.llm import OllamaNotReadyError, require_model
+from src.core.llm import OllamaNotReadyError, check_ollama_connection, require_model
 
 pytestmark = pytest.mark.unit
 
@@ -22,13 +22,19 @@ def _ollama_has_every_model():
 
 
 class FakeOllama(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.answer(200, {"models": []})
+
     def do_POST(self):
         model = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["model"]
         if self.server.busy:
             time.sleep(3)
             return
         status = self.server.status if model in self.server.models else 404
-        body = json.dumps(self.server.reply if status == 200 else {"error": f"model '{model}' not found"}).encode()
+        self.answer(status, self.server.reply if status == 200 else {"error": f"model '{model}' not found"})
+
+    def answer(self, status, reply):
+        body = json.dumps(reply).encode()
         self.send_response(status)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
@@ -89,6 +95,14 @@ def test_each_time_anew(ollama):
     assert problem() is None
     ollama.stop()
     assert problem() == off
+
+
+def test_the_models_page_asks_each_time_anew_too(ollama):
+    assert not check_ollama_connection()
+    ollama()
+    assert check_ollama_connection()
+    ollama.stop()
+    assert not check_ollama_connection()
 
 
 def test_off_is_known_within_two_seconds(ollama):

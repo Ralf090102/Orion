@@ -6,6 +6,7 @@ same was checked on 2026-12-29 (specs/board.md, 10-settings).
 
 import json
 import os
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -344,6 +345,49 @@ class TestAtTheStart:
         orion.change("retrieval.default_k", 7)
         orion.restart()
         assert (orion.get("retrieval.default_k"), orion.get()["notice"]) == (7, None)
+
+    @pytest.fixture
+    def held(self, orion, monkeypatch):
+        """Another program, such as a backup, has the file with these saved values. It is held while this is True."""
+        orion.change("retrieval.default_k", 7)
+        orion.change("vectorstore.collection_name", "another")
+        held = SimpleNamespace(now=True)
+        read_text = Path.read_text
+
+        def read(path, *args, **options):
+            if held.now and path == orion.file:
+                raise PermissionError(13, "Permission denied")
+            return read_text(path, *args, **options)
+
+        monkeypatch.setattr(Path, "read_text", read)
+        orion.restart()
+        return held
+
+    @pytest.mark.parametrize("still_held", [True, False])
+    def test_nothing_is_saved_over_values_that_could_not_be_read(self, orion, held, still_held):
+        assert "couldn't be opened" in orion.get()["notice"]
+        assert orion.get("retrieval.default_k") == 5
+
+        held.now = still_held
+        answers = [orion.change("reranker.batch_size", 8), orion.client.post("/api/settings/reset")]
+        held.now = False
+
+        assert [answer.status_code for answer in answers] == [500, 500]
+        assert "saving now would replace them" in answers[0].json()["detail"]
+        orion.restart()
+        assert (orion.get("retrieval.default_k"), orion.get("reranker.batch_size")) == (7, 16)
+
+    def test_they_are_read_as_soon_as_the_page_can(self, orion, held, monkeypatch):
+        opened = []
+        monkeypatch.setattr("backend.api.settings.reset_retriever", lambda: opened.append(True))
+        orion.get()
+        assert not opened
+
+        held.now = False
+        assert (orion.get("retrieval.default_k"), orion.get()["notice"]) == (7, None)
+        assert len(opened) == 1  # it searches in the saved collection now
+        assert orion.change("reranker.batch_size", 8).status_code == 200
+        assert orion.saved()["retrieval"] == {"default_k": 7}
 
 
 @pytest.mark.unit

@@ -19,7 +19,7 @@ from backend import saved_settings
 from src.core.llm import OllamaNotReadyError, require_model
 from src.generation.generate import AnswerGenerator
 from src.generation.session_manager import SessionManager, get_session_manager
-from src.retrieval.retriever import OrionRetriever
+from src.retrieval.retriever import NoRerankerError, OrionRetriever
 from src.utilities.config import OrionConfig, get_config
 
 logger = logging.getLogger(__name__)
@@ -110,7 +110,7 @@ _retriever: OrionRetriever | None = None
 _generator: AnswerGenerator | None = None
 _tts_manager: Optional["UnifiedTTSManager"] = None  # Forward reference for lazy import
 
-# For /api/ready: "loading", "ready" or "failed", and the reason of the last
+# For /api/ready: "loading", "ready", "no_reranker" or "failed", and the reason of the last two
 search_models: tuple[str, str | None] = ("loading", None)
 WARM_UP_AGAIN_SECONDS = 3
 
@@ -188,7 +188,7 @@ def warm_up_retriever_background() -> None:
                 return
             except Exception as e:
                 logger.warning(f"Retriever warm-up failed, trying again in {WARM_UP_AGAIN_SECONDS} s: {e}")
-                search_models = ("failed", str(e))
+                search_models = ("no_reranker" if isinstance(e, NoRerankerError) else "failed", str(e))
             time.sleep(WARM_UP_AGAIN_SECONDS)
 
     global search_models

@@ -59,7 +59,10 @@
 
 {#snippet failed()}
 	<p class="min-w-0 break-words">
-		Your documents can't be searched, so answers don't use them. {ready?.models_error}
+		{ready?.models === "no_reranker"
+			? "Your documents are searched without the reranker, so answers may use the wrong passages."
+			: "Your documents can't be searched, so answers don't use them."}
+		{ready?.models_error}
 	</p>
 	{#if isTauri()}
 		{@render button("Open logs", openLogs)}
@@ -72,7 +75,7 @@
 	{:else if ready?.model === "missing"}
 		{@render warning(missing)}
 	{/if}
-	{#if ready?.models === "failed"}
+	{#if ready?.models === "failed" || ready?.models === "no_reranker"}
 		{@render warning(failed)}
 	{:else if ready?.models === "loading"}
 		<p class="mb-2 px-1 text-sm text-gray-500 dark:text-gray-400">Getting ready…</p>

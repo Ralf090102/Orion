@@ -76,12 +76,13 @@ class SettingIsFixedError(Exception):
 
 
 _notice: str | None = None  # for the settings page, about the last start
+_unread = False  # the file is there, but couldn't be opened at the last start
 
 
 def load(config: OrionConfig) -> None:
     """Set every value at the start. What can't be used is left out with a line in the log; this never fails."""
-    global _notice
-    saved, _notice = _read_at_the_start()
+    global _notice, _unread
+    saved, _notice, _unread = _read_at_the_start()
     for category in saved.keys() - _CATEGORIES.keys():
         logger.warning(f"The saved settings have an unknown part, {category}, which is left out")
     for category in _CATEGORIES:
@@ -92,6 +93,20 @@ def load(config: OrionConfig) -> None:
         for problem in problems + more_problems:
             logger.warning(f"A setting is left out: {problem}")
         _use(config, category, _resolved(category, from_file, from_variables))
+
+
+def load_if_unread(config: OrionConfig) -> set[str]:
+    """
+    Try again if the file couldn't be opened at the start. For the page, before it shows the values.
+
+    Returns:
+        The names of those that are different now, such as "retrieval.default_k"
+    """
+    if not _unread:
+        return set()
+    before = {category: dataclasses.replace(_section(config, category)) for category in _CATEGORIES}
+    load(config)
+    return _different(config, before)
 
 
 def change(config: OrionConfig, changes: dict[str, Values]) -> set[str]:
@@ -163,6 +178,16 @@ def _with(section: BaseConfig, values: Values) -> BaseConfig:
     return copy
 
 
+def _different(config: OrionConfig, sections: dict[str, BaseConfig]) -> set[str]:
+    """The names of the values that aren't as in these sections."""
+    return {
+        f"{category}.{field}"
+        for category, section in sections.items()
+        for field in _CATEGORIES[category].model_fields
+        if getattr(section, field) != getattr(_section(config, category), field)
+    }
+
+
 def _use(config: OrionConfig, category: str, section: BaseConfig) -> None:
     """In place, because the parts of a running search and of an open chat hold on to these objects."""
     for field in _CATEGORIES[category].model_fields:
@@ -220,16 +245,16 @@ def _read() -> dict[str, Any]:
     return content
 
 
-def _read_at_the_start() -> tuple[dict[str, Any], str | None]:
-    """The file's content, and what the page says if there is something wrong with it."""
+def _read_at_the_start() -> tuple[dict[str, Any], str | None, bool]:
+    """The file's content, what the page says if there is something wrong with it, and if it couldn't be opened."""
     path, aside = file(), file().with_name("settings.damaged.json")
     try:
-        return _read(), None
+        return _read(), None, False
     except FileNotFoundError:
-        return {}, None
+        return {}, None, False
     except OSError as e:
         logger.error(f"The saved settings can't be opened, so the defaults are used: {e}")
-        return {}, f"The saved settings couldn't be opened, so Orion uses the defaults. The file is {path}."
+        return {}, f"The saved settings couldn't be opened, so Orion uses the defaults. The file is {path}.", True
     except ValueError as e:
         logger.error(f"The saved settings are damaged, so the defaults are used: {e}")
     try:
@@ -237,11 +262,16 @@ def _read_at_the_start() -> tuple[dict[str, Any], str | None]:
     except OSError as e:
         logger.error(f"The damaged settings couldn't be renamed: {e}")
         aside = path
-    return {}, f"The saved settings were damaged, so Orion uses the defaults. The old file is {aside}."
+    return {}, f"The saved settings were damaged, so Orion uses the defaults. The old file is {aside}.", False
 
 
 def _save_and_use(config: OrionConfig, sections: dict[str, BaseConfig], forget: bool = False) -> set[str]:
     """A value that a variable sets keeps what was saved for it, for the day the variable is gone."""
+    if _unread:
+        raise OSError(
+            "they couldn't be opened at the start, and saving now would replace them. "
+            "Open the RAG settings again, or restart Orion"
+        )
     try:
         before = _read()
     except (OSError, ValueError):
@@ -262,12 +292,7 @@ def _save_and_use(config: OrionConfig, sections: dict[str, BaseConfig], forget: 
             content[category] = values
     _write(content)
 
-    changed = {
-        f"{category}.{field}"
-        for category, section in sections.items()
-        for field in _CATEGORIES[category].model_fields
-        if getattr(section, field) != getattr(_section(config, category), field)
-    }
+    changed = _different(config, sections)
     for category, section in sections.items():
         _use(config, category, section)
     return changed

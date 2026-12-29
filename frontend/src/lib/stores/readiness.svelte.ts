@@ -3,7 +3,7 @@ import { BACKEND_URL } from "$lib/utils/backendUrl";
 
 /** ReadyResponse in backend/models/ingestion.py */
 interface Readiness {
-	models: "loading" | "ready" | "failed";
+	models: "loading" | "ready" | "no_reranker" | "failed";
 	models_error: string | null;
 	ollama: "running" | "off";
 	model: "installed" | "missing" | null;

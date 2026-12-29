@@ -34,6 +34,10 @@ class EmptyKnowledgeBaseError(ValueError):
     """There is nothing to search yet."""
 
 
+class NoRerankerError(RuntimeError):
+    """The search works, but the reranker doesn't."""
+
+
 class OrionRetriever:
     """
     High-level document retriever for Orion.
@@ -96,10 +100,19 @@ class OrionRetriever:
                 raise
 
     def warm_up(self) -> None:
-        """Load what the first question would have to load."""
+        """
+        Load what the first question would have to load.
+
+        Raises:
+            NoRerankerError: If only the reranker can't be loaded. The search works without it.
+            Exception: Whatever else went wrong. Then the search doesn't work.
+        """
         self._initialize_components()
         if self.config.rag.retrieval.enable_reranking:
-            self._reranker.load_model()
+            try:
+                self._reranker.load_model()
+            except Exception as e:
+                raise NoRerankerError(str(e)) from e
 
     def _check_knowledge_base(self) -> int:
         """

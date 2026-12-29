@@ -215,7 +215,7 @@ async def update_llm_parameters(request: UpdateLLMConfigRequest, config: OrionCo
     tags=["Models"],
     response_model=ModelsListResponse,
 )
-async def list_models(config: OrionConfig = Depends(get_config_dependency)):
+def list_models(config: OrionConfig = Depends(get_config_dependency)):
     """
     List all available Ollama models and show which one is currently active.
 

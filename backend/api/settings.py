@@ -73,8 +73,10 @@ def _change(config: OrionConfig, updates: SettingsUpdateRequest) -> SettingsUpda
     warnings = []
     if "chunking" in categories:
         warnings.append("Changed chunking applies to documents that are ingested from now on.")
-    if changed & {"vectorstore.collection_name", "vectorstore.distance_metric"}:
-        warnings.append("The documents have to be ingested again for the changed vector store.")
+    if "vectorstore.collection_name" in changed:
+        warnings.append("The documents have to be ingested again into the other collection.")
+    if "vectorstore.distance_metric" in changed:
+        warnings.append("The distance metric counts once the knowledge base is cleared and ingested again.")
     logger.info(f"Settings changed: {', '.join(sorted(changed)) or 'none'}")
 
     settings = _settings(config)
@@ -92,6 +94,8 @@ def _change(config: OrionConfig, updates: SettingsUpdateRequest) -> SettingsUpda
 @router.get("/api/settings", response_model=SettingsResponse, summary="Get all settings", tags=["Settings"])
 async def get_all_settings(config: OrionConfig = Depends(get_config_dependency)):
     """All settings by category. `locked` names those that an environment variable sets."""
+    if saved_settings.load_if_unread(config) & _LOADED_ONCE:
+        reset_retriever()
     settings = _settings(config)
     settings.notice = saved_settings.take_notice()
     return settings

@@ -5,6 +5,7 @@ test/unit/test_ollama_is_asked_first.py for the library itself.
 """
 
 import threading
+import time
 
 import ollama
 import pytest
@@ -72,6 +73,24 @@ class TestReady:
             monkeypatch.setattr("ollama.Client.show", says)
         ready = client.get("/api/ready").json()
         assert (ready["ollama"], ready["model"], ready["model_name"]) == (ollama_is, model_is, test_config.rag.llm.model)
+
+    def test_without_the_reranker_the_documents_are_searched_all_the_same(self, client, make_retriever, monkeypatch):
+        def no_internet(*_, **__):
+            raise RuntimeError("no internet")
+
+        retriever = make_retriever({"the question": (0.9, 6.0)})
+        retriever._reranker.model = None
+        monkeypatch.setattr("src.retrieval.reranker.shared_model", no_internet)
+        monkeypatch.setattr(dependencies, "_retriever", retriever)
+        monkeypatch.setattr(dependencies, "WARM_UP_AGAIN_SECONDS", 0.01)
+        dependencies.warm_up_retriever_background()
+        deadline = time.monotonic() + 5
+        while (ready := client.get("/api/ready").json())["models"] == "loading" and time.monotonic() < deadline:
+            time.sleep(0.01)
+        dependencies._retriever = None  # ends the warm-up
+
+        assert (ready["models"], "no internet" in ready["models_error"]) == ("no_reranker", True)
+        assert len(retriever.query("question")[0]) == 1
 
     def test_the_search_models(self, client, monkeypatch):
         """Loading, failed with the reason, and ready by itself soon after the cause is gone."""
