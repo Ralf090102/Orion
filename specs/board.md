@@ -10,7 +10,7 @@
 | 04-chats-apart | done | 03 | 4 | [below](#04-chats-apart) |
 | 05-stop | done | 04 | 5 | [below](#05-stop) |
 | 06-documents | done | 02 | 3 | [below](#06-documents) |
-| 07-ingestion-report | ready | 06 | 4 | |
+| 07-ingestion-report | done | 06 | 4 | [below](#07-ingestion-report) |
 | 08-cleaner-text | ready | 07 | 5 | |
 | 09-nothing-found | ready | 05, 08 | 6 | |
 | 10-settings | ready | 07, 09 | 7 | |
@@ -86,5 +86,15 @@
 - **Clearing with an ingest:** a folder with a damaged file only: all documents still there. With a good one: only the new one.
 - **One change at a time:** during an ingest of 20 files with four workers, a delete, a clear and a second ingest get 409 and the list answers in 26 ms. The ingest ends, and then the delete works.
 - **The page:** [six screenshots](v2/evidence/06-your-documents.png), and driven by script through 25 checks, 200 documents and a window 420 pixels wide among them.
-- **The tests notice:** 23 rules broken one at a time, a test fails or runs into its time limit each time. `test/unit/test_documents.py`, `test/api/test_documents.py`. 270 tests pass.
+- **The tests notice:** 23 rules broken one at a time, a test fails or runs into its time limit each time. `test/unit/test_documents.py`, `test/api/test_documents_api.py`. 270 tests pass.
 - **A mistake while checking:** `run.py` ignores `ORION_DATA_DIR`, so one check wrote three test documents into the index in this checkout's `data/`. They are removed; its other 232 passages are the same as before in text, metadata and vector. The installed app wasn't involved.
+
+### 07-ingestion-report
+2026-12-29. Real API processes on temporary folders, with the real embedding model and Chroma. **One limit isn't met at single moments, see "No freezing".**
+- **Every kind of file:** one folder with 53 files, among them each of the 36 kinds on the list, five encodings, a table in Word, a note of three words, two price pages that differ only in the numbers, and a file in a subfolder. All 48 marker words are found. An empty, a damaged and a protected file, a scan, and a file held open by another process are in `failures`, each with its reason. The four numbers add up to the 52 files that count (Word's `~$` file doesn't). Without subfolders, the file in the subfolder isn't there.
+- **Both ways** give the same report, apart from the time.
+- **No freezing:** `/health` every 0.1 seconds during ingests of 15 to 43 seconds. On `pre-v2` a normal ingest of 35 seconds held up the one question asked meanwhile for 34.9 seconds. On v2 the slowest answer took 0.10 and 0.15 seconds the normal way, but 0.32 and 0.53 seconds in the background, one answer of 140 and one of 392. The next slowest took 0.07 and 0.14. The cause is inside Chroma, not in the way: about 1 of 100 writes takes 0.3 to 1 second and holds Python's lock. It happens with Chroma's saving of the index turned off too, so the reason isn't known.
+- **The page:** [six screenshots](v2/evidence/07-report.png), and 13 checks by script, among them "Show all" for 23 failures, a wrong path between two right ones, a second ingest during the first, a failed task, and a window 420 pixels wide.
+- **Command line,** `run.py ingest` in a temporary folder: the same numbers and reasons, and it ends with an error if no file got in.
+- **Found by these checks:** at random, one file in a folder failed with `KeyError: '…CollectionGetEvent0'`. Chroma counts its calls for its usage statistics, also with those turned off, and not safely with several threads. Orion now gives it a class that counts nothing.
+- **The tests notice:** 25 rules broken one at a time, a test fails each time. `test/unit/test_files_get_in.py`, `test/api/test_ingest_report.py`, `test/api/test_app_stays_usable.py`. 330 tests pass. 82 type errors in the frontend (84 before).

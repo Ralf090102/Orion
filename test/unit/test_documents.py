@@ -5,7 +5,9 @@ nothing, so these tests say which passages are stored, not how well a search fin
 """
 
 import sys
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import chromadb
@@ -20,7 +22,7 @@ from src.core.ingest import (
     ingest_with_watchdog,
     one_change,
 )
-from src.retrieval.vector_store import ChromaVectorStore
+from src.retrieval.vector_store import ChromaVectorStore, create_vector_store
 
 
 @pytest.fixture
@@ -46,7 +48,12 @@ def price_list(price, articles=8):
 def index(config):
     """The index, opened past Orion."""
     folder = config.rag.vectorstore.persist_directory
-    client = chromadb.PersistentClient(folder, Settings(persist_directory=folder, anonymized_telemetry=False))
+    settings = Settings(
+        persist_directory=folder,
+        anonymized_telemetry=False,
+        chroma_product_telemetry_impl="src.retrieval.chroma_events.NoEvents",
+    )
+    client = chromadb.PersistentClient(folder, settings)
     return client.get_collection(config.rag.vectorstore.collection_name)
 
 
@@ -151,7 +158,7 @@ def test_a_file_that_cannot_be_read_keeps_its_old_version(config, folder):
     file.with_suffix(".txt").write_bytes(b"")
     stats = ingest_documents(file.with_suffix(".txt"), config)
 
-    assert (stats.successful_files, stats.failed_files) == (0, 1)
+    assert (stats.added, stats.replaced, stats.failed) == (0, 0, 1)
     assert passages(config) == before
 
 
@@ -167,7 +174,7 @@ def test_a_write_that_fails_halfway_puts_the_old_version_back(config, folder, mo
     file.write_text(price_list(price=25))
 
     # Written in parts of two, so that the second part finds the first one in the index
-    monkeypatch.setattr("chromadb.api.client.Client.get_max_batch_size", lambda self: 2)
+    monkeypatch.setattr("src.retrieval.vector_store.PASSAGES_AT_ONCE", 2)
     real, calls = getattr(Collection, step), []
 
     def fail_once(self, *args, **kwargs):
@@ -179,8 +186,8 @@ def test_a_write_that_fails_halfway_puts_the_old_version_back(config, folder, mo
     monkeypatch.setattr(Collection, step, fail_once)
     stats = ingest_documents(file, config)
 
-    assert (stats.successful_files, stats.failed_files) == (0, 1)
-    assert "the disk is full" in stats.errors[0]
+    assert (stats.added, stats.replaced, stats.failed) == (0, 0, 1)
+    assert "the disk is full" in stats.failures[0].reason
     assert passages(config) == before
 
 
@@ -194,7 +201,7 @@ def test_skip_existing_skips_a_file_only_with_the_content_the_index_has(config, 
     first.write_text(price_list(price=25))  # its path and the content of b.txt are both known, together they are new
     stats = ingest_documents(folder, config, skip_existing=True)
 
-    assert (stats.total_files, stats.successful_files) == (1, 1)
+    assert (stats.replaced, stats.unchanged) == (1, 2)
     assert not [text for text in texts(config) if "costs 10 euros" in text]
 
 
@@ -232,7 +239,7 @@ def test_clear_existing_reads_every_file_again(config, folder):
     ingest_documents(folder, config)
     stats = ingest_documents(folder, config, clear_existing=True, skip_existing=True)
 
-    assert stats.successful_files == 1
+    assert (stats.replaced, stats.unchanged) == (1, 0)
 
 
 def test_one_change_at_a_time(config, folder):
@@ -251,7 +258,7 @@ def test_many_files_are_one_change(config, folder):
         (folder / f"{number}.txt").write_text(price_list(price=number))
     stats = ingest_documents(folder, config)
 
-    assert stats.successful_files == 20
+    assert stats.added == 20
     assert len(files(config)) == 20
 
 
@@ -376,12 +383,53 @@ def test_the_watcher_waits_for_another_change(watched, config, folder):
     assert not [text for text in texts(config) if "costs 10 euros" in text]
 
 
-def test_a_file_with_more_passages_than_chroma_takes_at_once(config, folder):
-    """Chroma refuses a write of more than 5461 passages, a book of about 2 million characters."""
+def test_the_app_goes_on_while_a_book_is_written_or_removed(config, folder):
+    """Chroma holds Python's lock while it writes or deletes, so that nobody else gets on: 3 answers during
+    a write of everything at once, 22 if it is in parts without a pause. It also refuses to write more than
+    5461 passages at once."""
     (folder / "book.txt").write_text("the text itself does not matter here")
     store = ChromaVectorStore(config)
-    count = store.client.get_max_batch_size() + 1
+    count = 2000
     metadata = store.create_passage_metadata(folder / "book.txt", "hash", from_loader=[{}] * count)
-    store.replace_document(folder / "book.txt", [f"Passage {n}" for n in range(count)], [[1.0, 0.0]] * count, metadata)
+    book = (folder / "book.txt", [f"Passage {n}" for n in range(count)], [[1.0, 0.0]] * count, metadata)
 
+    assert answers_during(lambda: store.replace_document(*book)) > 40
     assert index(config).count() == count
+    assert answers_during(lambda: store.keep_only([])) > 40
+    assert index(config).count() == 0
+
+
+def answers_during(work):
+    """How many answers another thread gives meanwhile. For each, it needs Python's lock five times."""
+    answers, done = 0, threading.Event()
+
+    def answer():
+        nonlocal answers
+        while not done.is_set():
+            for _ in range(5):
+                time.sleep(0.0005)
+            answers += 1
+
+    other = threading.Thread(target=answer)
+    other.start()
+    start = time.perf_counter()
+    work()
+    print(f"{answers} answers in {time.perf_counter() - start:.2f} s")
+    done.set()
+    other.join()
+    return answers
+
+
+def test_the_index_can_be_used_by_several_threads_at_once(library):
+    """Files are ingested four at a time, and searches run meanwhile. Chroma's own counting of such calls
+    failed at random then: "KeyError: ...CollectionGetEvent0"."""
+    store = create_vector_store(config=library)
+    switch_interval = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+    try:
+        with ThreadPoolExecutor(8) as threads:
+            answers = list(threads.map(lambda number: store.holds(f"{number}.txt", "a hash"), range(800)))
+    finally:
+        sys.setswitchinterval(switch_interval)
+
+    assert answers == [False] * 800

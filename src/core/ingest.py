@@ -24,20 +24,21 @@ to searchable vector embeddings stored in ChromaDB.
 # vector_store.py for the same pattern applied to torch/chromadb.
 from __future__ import annotations
 
+import codecs
+import csv
 import hashlib
+import io
 import json
 import os
 import re
 import threading
+import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import datetime
-from difflib import SequenceMatcher
-from functools import lru_cache
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, ClassVar
 
 from tqdm import tqdm
 
@@ -127,6 +128,9 @@ class PyMuPDFLoader:
                     )
                     documents.append(doc)
 
+            if not documents and pdf_document.is_repaired:
+                raise ValueError("Nothing was left after repairing it")
+
             pdf_document.close()
 
         except Exception as e:
@@ -147,8 +151,7 @@ class DOCXLoader:
             import docx
             from langchain_core.documents import Document
 
-            doc = docx.Document(self.file_path)
-            text = "\n".join([paragraph.text for paragraph in doc.paragraphs if paragraph.text.strip()])
+            text = "\n".join(self._lines(docx.Document(self.file_path)))
 
             return [
                 Document(
@@ -165,91 +168,104 @@ class DOCXLoader:
         except Exception as e:
             raise Exception(f"Failed to load DOCX file: {e}")
 
+    def _lines(self, container: Any) -> Iterator[str]:
+        """The text of a document or a table cell in its order, a table with a line per row."""
+        for block in container.iter_inner_content():
+            if hasattr(block, "rows"):
+                for row in block.rows:
+                    # A merged cell comes once for each column it covers
+                    cells = {id(cell._tc): cell for cell in row.cells}.values()
+                    yield " | ".join(" ".join(self._lines(cell)) for cell in cells)
+            elif block.text.strip():
+                yield block.text
 
-class JSONLoader:
+
+def decode_text(data: bytes) -> str:
+    """The text of a file, in whatever encoding a Windows program may have saved it."""
+    for mark, encoding in (
+        (codecs.BOM_UTF8, "utf-8-sig"),
+        (codecs.BOM_UTF16_LE, "utf-16"),
+        (codecs.BOM_UTF16_BE, "utf-16"),
+    ):
+        if data.startswith(mark):
+            return data.decode(encoding, errors="replace")
+
+    # UTF-16 without a mark: every other byte of Latin letters is zero. This comes before UTF-8,
+    # which reads such a file without complaint, as letters with zeros in between.
+    if data and data.count(0) >= len(data) / 4:
+        little = data[1::2].count(0) >= data[::2].count(0)
+        return data.decode("utf-16-le" if little else "utf-16-be", errors="replace")
+
+    for encoding in ("utf-8", "cp1252"):
+        try:
+            return data.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+    return data.decode("latin-1")
+
+
+class TextFileLoader:
+    """Loader for every file that is plain text, such as source code. The base of those that need a little more."""
+
+    method: ClassVar[str] = "text"
+
+    def __init__(self, file_path: str):
+        self.file_path = file_path
+
+    def load(self) -> list[Document]:
+        """Load the file"""
+        from langchain_core.documents import Document
+
+        text = decode_text(Path(self.file_path).read_bytes()).replace("\r\n", "\n").replace("\r", "\n")
+        return [
+            Document(
+                page_content=self.convert(text),
+                metadata={"source": self.file_path, "extraction_method": self.method},
+            )
+        ]
+
+    def convert(self, text: str) -> str:
+        """Turn the content of the file into the text to search."""
+        return text
+
+
+class JSONLoader(TextFileLoader):
     """Custom JSON loader"""
 
-    def __init__(self, file_path: str):
-        self.file_path = file_path
+    method = "json"
 
-    def load(self) -> list[Document]:
-        """Load JSON file"""
+    def convert(self, text: str) -> str:
         try:
-            from langchain_core.documents import Document
-
-            with open(self.file_path, encoding="utf-8") as f:
-                data = json.load(f)
-
-            # Convert JSON to formatted text
-            if isinstance(data, dict):
-                text = json.dumps(data, indent=2)
-            elif isinstance(data, list):
-                text = "\n\n".join([json.dumps(item, indent=2) for item in data])
-            else:
-                text = str(data)
-
-            return [
-                Document(
-                    page_content=text,
-                    metadata={"source": self.file_path, "extraction_method": "json"},
-                )
-            ]
-        except Exception as e:
-            raise Exception(f"Failed to load JSON file: {e}")
+            data = json.loads(text)
+        except ValueError:
+            return text  # with comments, or one object per line: still readable
+        parts = data if isinstance(data, list) else [data]
+        return "\n\n".join(
+            json.dumps(part, indent=2, ensure_ascii=False) if isinstance(part, (dict, list)) else str(part) for part in parts
+        )
 
 
-class MarkdownLoader:
-    """Custom Markdown loader"""
-
-    def __init__(self, file_path: str):
-        self.file_path = file_path
-
-    def load(self) -> list[Document]:
-        """Load Markdown file"""
-        try:
-            from langchain_core.documents import Document
-
-            with open(self.file_path, encoding="utf-8") as f:
-                text = f.read()
-
-            return [
-                Document(
-                    page_content=text,
-                    metadata={"source": self.file_path, "extraction_method": "markdown"},
-                )
-            ]
-        except Exception as e:
-            raise Exception(f"Failed to load Markdown file: {e}")
-
-
-class CSVLoader:
+class CSVLoader(TextFileLoader):
     """Custom CSV loader"""
 
-    def __init__(self, file_path: str):
-        self.file_path = file_path
+    method = "csv"
 
-    def load(self) -> list[Document]:
-        """Load CSV file"""
+    def convert(self, text: str) -> str:
         try:
-            import csv
+            return "\n".join(", ".join(row) for row in csv.reader(io.StringIO(text)))
+        except csv.Error:
+            return text
 
-            from langchain_core.documents import Document
 
-            with open(self.file_path, encoding="utf-8") as f:
-                reader = csv.reader(f)
-                rows = list(reader)
+class RTFLoader(TextFileLoader):
+    """Custom RTF loader using striprtf"""
 
-            # Format as text
-            text = "\n".join([", ".join(row) for row in rows])
+    method = "striprtf"
 
-            return [
-                Document(
-                    page_content=text,
-                    metadata={"source": self.file_path, "extraction_method": "csv"},
-                )
-            ]
-        except Exception as e:
-            raise Exception(f"Failed to load CSV file: {e}")
+    def convert(self, text: str) -> str:
+        from striprtf.striprtf import rtf_to_text
+
+        return rtf_to_text(text)
 
 
 class PPTXLoader:
@@ -334,43 +350,12 @@ class XLSXLoader:
             raise Exception(f"Failed to load XLSX file: {e}")
 
 
-class RTFLoader:
-    """Custom RTF loader using striprtf"""
-
-    def __init__(self, file_path: str):
-        self.file_path = file_path
-
-    def load(self) -> list[Document]:
-        """Load RTF file"""
-        try:
-            from langchain_core.documents import Document
-            from striprtf.striprtf import rtf_to_text
-
-            with open(self.file_path, encoding="utf-8", errors="ignore") as f:
-                rtf_content = f.read()
-
-            text = rtf_to_text(rtf_content)
-
-            return [
-                Document(
-                    page_content=text,
-                    metadata={"source": self.file_path, "extraction_method": "striprtf"},
-                )
-            ]
-        except ImportError:
-            log_warning("striprtf not installed. Install with: pip install striprtf", config=None)
-            raise Exception("striprtf not available for RTF loading")
-        except Exception as e:
-            raise Exception(f"Failed to load RTF file: {e}")
-
-
 # ========== SUPPORTED FILE TYPES ==========
 # Expanded to match FileType enum from vector_store.py
 SUPPORTED_EXTENSIONS = {
     # Documents
     ".pdf": "PDF Document",
     ".docx": "Word Document",
-    ".doc": "Word Document (Legacy)",
     ".pptx": "PowerPoint Presentation",
     ".xlsx": "Excel Spreadsheet",
     ".txt": "Text File",
@@ -411,124 +396,73 @@ SUPPORTED_EXTENSIONS = {
 }
 
 
-@lru_cache(maxsize=1)
-def _document_loaders() -> dict[str, Any]:
-    """
-    Lazily build the extension -> loader-class mapping.
+# Kinds that need a loader of their own. All others are read as text.
+_LOADERS = {
+    ".pdf": PyMuPDFLoader,
+    ".docx": DOCXLoader,
+    ".pptx": PPTXLoader,
+    ".xlsx": XLSXLoader,
+    ".rtf": RTFLoader,
+    ".json": JSONLoader,
+    ".csv": CSVLoader,
+}
+_NOT_TEXT = {".pdf", ".docx", ".pptx", ".xlsx"}
 
-    Deferred (rather than a module-level dict, as this used to be) so that
-    importing `TextLoader` from `langchain_community` -- part of the heavy
-    startup import chain -- only happens on first actual use, not whenever
-    this module is imported. Cached after the first call since the mapping
-    never changes at runtime.
-    """
-    from langchain_community.document_loaders import TextLoader
 
-    return {
-        ".pdf": PyMuPDFLoader,
-        ".docx": DOCXLoader,
-        ".pptx": PPTXLoader,
-        ".xlsx": XLSXLoader,
-        ".rtf": RTFLoader,
-        ".txt": TextLoader,
-        ".md": MarkdownLoader,
-        ".json": JSONLoader,
-        ".csv": CSVLoader,
-        # Code files use TextLoader
-        ".py": TextLoader,
-        ".js": TextLoader,
-        ".ts": TextLoader,
-        ".java": TextLoader,
-        ".cpp": TextLoader,
-        ".c": TextLoader,
-        ".html": TextLoader,
-        ".css": TextLoader,
-        ".yaml": TextLoader,
-        ".yml": TextLoader,
-        ".xml": TextLoader,
-        ".ini": TextLoader,
-        ".toml": TextLoader,
-        ".jsx": TextLoader,
-        ".tsx": TextLoader,
-        ".vue": TextLoader,
-        ".go": TextLoader,
-        ".rs": TextLoader,
-        ".rb": TextLoader,
-        ".php": TextLoader,
-        ".swift": TextLoader,
-        ".kt": TextLoader,
-    }
+def _is_office_lock(path: str | Path) -> bool:
+    """Whether this is the hidden file that Word, Excel and PowerPoint keep beside an open one."""
+    return Path(path).name.startswith("~$")
 
 
 # ========== DATA STRUCTURES ==========
+class UnreadableFileError(Exception):
+    """A file that can't be ingested. The message says why, in plain words."""
+
+
+@dataclass
+class Failure:
+    """A file that didn't get in, and why."""
+
+    file: str
+    reason: str
+
+
 @dataclass
 class IngestionStats:
-    """Statistics from ingestion process"""
+    """The report of an ingest. Every file is counted once."""
 
-    total_files: int = 0
-    successful_files: int = 0
-    failed_files: int = 0
-    total_documents: int = 0
+    added: int = 0
+    replaced: int = 0
+    unchanged: int = 0
+    unsupported: int = 0
+    failures: list[Failure] = field(default_factory=list)
     total_chunks: int = 0
-    total_embeddings: int = 0
     processing_time: float = 0.0
-    errors: list[str] = field(default_factory=list)
 
     @property
-    def success_rate(self) -> float:
-        """Calculate success rate"""
-        if self.total_files == 0:
-            return 0.0
-        return (self.successful_files / self.total_files) * 100
+    def failed(self) -> int:
+        return len(self.failures)
 
-    def add_error(self, error: str) -> None:
-        """Add an error message"""
-        if self.errors is None:
-            self.errors = []
-        self.errors.append(error)
+    @property
+    def status(self) -> str:
+        """success, partial, failed, or empty if there was nothing to ingest"""
+        if self.added or self.replaced or self.unchanged:
+            return "partial" if self.failed else "success"
+        return "failed" if self.failed else "empty"
 
-    def summary(self) -> dict[str, Any]:
-        """Get summary dictionary"""
-        return {
-            "total_files": self.total_files,
-            "successful_files": self.successful_files,
-            "failed_files": self.failed_files,
-            "success_rate": f"{self.success_rate:.1f}%",
-            "total_documents": self.total_documents,
-            "total_chunks": self.total_chunks,
-            "total_embeddings": self.total_embeddings,
-            "processing_time": f"{self.processing_time:.2f}s",
-            "errors": self.errors,
-        }
-
-
-@dataclass
-class DocumentMetadata:
-    """Metadata for ingested documents"""
-
-    file_path: str
-    file_name: str
-    file_type: str
-    file_size: int
-    file_hash: str
-    chunk_count: int
-    total_documents: int = 0
-    ingestion_timestamp: str = ""
-    source_directory: str = ""
-
-    def to_dict(self) -> dict[str, Any]:
-        """Convert to dictionary"""
-        return {
-            "file_path": self.file_path,
-            "file_name": self.file_name,
-            "file_type": self.file_type,
-            "file_size": self.file_size,
-            "file_hash": self.file_hash,
-            "chunk_count": self.chunk_count,
-            "total_documents": self.total_documents,
-            "ingestion_timestamp": self.ingestion_timestamp,
-            "source_directory": self.source_directory,
-        }
+    @property
+    def message(self) -> str:
+        """The report in a line"""
+        if self.status == "empty":
+            return "No supported files in this folder"
+        counts = [
+            (self.added, "added"),
+            (self.replaced, "replaced"),
+            (self.unchanged, "unchanged"),
+            (self.failed, "failed"),
+            (self.unsupported, "not supported"),
+        ]
+        return ", ".join(f"{count} {what}" for count, what in counts if count)
 
 
 # ========== DOCUMENT PROCESSING ==========
@@ -546,46 +480,52 @@ class DocumentProcessor:
             file_path: Path to the document file
 
         Returns:
-            List of loaded Document objects
+            A Document for each page, or one for the whole file
 
         Raises:
-            ValueError: If file type is not supported
-            FileNotFoundError: If file doesn't exist
+            UnreadableFileError: If the file can't be read
         """
+        return self.load_with_hash(file_path)[1]
+
+    def load_with_hash(self, file_path: str | Path) -> tuple[str, list[Document]]:
+        """The same, with the hash of the file."""
         file_path = Path(file_path)
+        extension = file_path.suffix.lower()
 
-        if not file_path.exists():
-            raise FileNotFoundError(f"File not found: {file_path}")
-
-        file_ext = file_path.suffix.lower()
-
-        if file_ext not in SUPPORTED_EXTENSIONS:
-            raise ValueError(f"Unsupported file type: {file_ext}. Supported: {list(SUPPORTED_EXTENSIONS.keys())}")
-
-        loader_class = _document_loaders().get(file_ext)
-        if not loader_class:
-            raise ValueError(f"No loader available for {file_ext}")
+        if extension not in SUPPORTED_EXTENSIONS:
+            kind = f"of the kind {extension}" if extension else "without an extension"
+            raise UnreadableFileError(f"Files {kind} are not supported")
 
         try:
-            loader = loader_class(str(file_path))
-            documents = loader.load()
+            # Before the text is read: a file that changes in between counts as changed next time.
+            # And the libraries below can't tell a file that is in use from a damaged one.
+            file_hash = self.get_file_hash(file_path)
+        except OSError as e:
+            raise UnreadableFileError("The file is in use or can't be opened") from e
+        if not file_path.stat().st_size:
+            raise UnreadableFileError("The file is empty")
+
+        try:
+            documents = _LOADERS.get(extension, TextFileLoader)(str(file_path)).load()
 
             # Enrich metadata
             for doc in documents:
                 if "file_name" not in doc.metadata:
                     doc.metadata["file_name"] = file_path.name
                 if "file_type" not in doc.metadata:
-                    doc.metadata["file_type"] = SUPPORTED_EXTENSIONS[file_ext]
+                    doc.metadata["file_type"] = SUPPORTED_EXTENSIONS[extension]
                 if "file_path" not in doc.metadata:
                     doc.metadata["file_path"] = str(file_path)
                 if "source" not in doc.metadata:
                     doc.metadata["source"] = str(file_path)
 
             log_debug(f"Loaded {len(documents)} documents from {file_path}", self.config)
-            return documents
+            return file_hash, documents
 
         except Exception as e:
             log_error(f"Failed to load document {file_path}: {e}", self.config)
+            if extension in _NOT_TEXT:
+                raise UnreadableFileError("The file is damaged or protected") from e
             raise
 
     def get_file_hash(self, file_path: str | Path) -> str:
@@ -596,21 +536,6 @@ class DocumentProcessor:
                 hash_sha256.update(chunk)
         return hash_sha256.hexdigest()
 
-    def get_file_info(self, file_path: str | Path) -> DocumentMetadata:
-        """Get comprehensive file information"""
-        file_path = Path(file_path)
-
-        return DocumentMetadata(
-            file_path=str(file_path),
-            file_name=file_path.name,
-            file_type=SUPPORTED_EXTENSIONS.get(file_path.suffix.lower(), "Unknown"),
-            file_size=file_path.stat().st_size,
-            file_hash=self.get_file_hash(file_path),
-            chunk_count=0,
-            ingestion_timestamp=datetime.now().isoformat(),
-            source_directory=str(file_path.parent),
-        )
-
 
 # ========== TEXT PREPROCESSING ==========
 class TextPreprocessor:
@@ -619,8 +544,6 @@ class TextPreprocessor:
     def __init__(self, config: OrionConfig | None = None):
         self.config = ensure_config(config)
         self.preprocessing_config = self.config.rag.preprocessing
-        self.similarity_threshold = self.preprocessing_config.similarity_threshold
-        self.min_text_length = self.preprocessing_config.min_text_length
 
     def normalize_text(self, text: str) -> str:
         """
@@ -679,79 +602,14 @@ class TextPreprocessor:
 
         return text
 
-    def calculate_similarity(self, text1: str, text2: str) -> float:
-        """Calculate similarity between two texts"""
-        if not text1 or not text2:
-            return 0.0
-
-        norm_text1 = self.normalize_text(text1).lower()
-        norm_text2 = self.normalize_text(text2).lower()
-
-        if not norm_text1 or not norm_text2:
-            return 0.0
-
-        matcher = SequenceMatcher(None, norm_text1, norm_text2)
-        return matcher.ratio()
-
-    def is_similar_content(self, text1: str, text2: str) -> bool:
-        """Check if two texts are similar enough to be considered duplicates"""
-        similarity = self.calculate_similarity(text1, text2)
-        return similarity >= self.similarity_threshold
-
-    def is_valid_text(self, text: str) -> bool:
-        """Check if text meets minimum quality requirements"""
-        if not text or not text.strip():
-            return False
-
-        if len(text.strip()) < self.min_text_length:
-            return False
-
-        meaningful_chars = re.sub(r"[^\w\s]", "", text)
-        if len(meaningful_chars.strip()) < self.min_text_length * 0.7:
-            return False
-
-        return True
-
     def deduplicate_documents(self, documents: list[Document]) -> list[Document]:
-        """Remove duplicate and similar documents"""
-        if not documents or not self.preprocessing_config.enable_deduplication:
+        """Leave out a page that is the same as one before it"""
+        if not self.preprocessing_config.enable_deduplication:
             return documents
-
-        unique_documents = []
-        seen_hashes = set()
-
-        # Skip O(n²) similarity check for large batches (> 100 docs)
-        # Hash-based dedup is O(n) and catches exact duplicates
-        skip_similarity_check = len(documents) > 100
-
-        log_info(
-            f"Deduplicating {len(documents)} documents (threshold: {self.similarity_threshold}, similarity_check: {not skip_similarity_check})",
-            self.config,
-        )
-
-        for doc in documents:
-            # Quick hash-based deduplication (O(n))
-            content_hash = hashlib.sha256(doc.page_content.encode()).hexdigest()
-
-            if content_hash in seen_hashes:
-                log_debug("Skipped exact duplicate document", self.config)
-                continue
-
-            # Similarity-based deduplication (O(n²)) - skip for large batches
-            is_duplicate = False
-            if not skip_similarity_check:
-                for unique_doc in unique_documents:
-                    if self.is_similar_content(doc.page_content, unique_doc.page_content):
-                        is_duplicate = True
-                        log_debug("Skipped similar document (similarity check)", self.config)
-                        break
-
-            if not is_duplicate:
-                unique_documents.append(doc)
-                seen_hashes.add(content_hash)
-
-        log_info(f"Deduplication: {len(documents)} -> {len(unique_documents)} documents", self.config)
-        return unique_documents
+        different: dict[str, Document] = {}
+        for document in documents:
+            different.setdefault(document.page_content, document)
+        return list(different.values())
 
     def preprocess_documents(self, documents: list[Document]) -> list[Document]:
         """Preprocess documents with normalization and deduplication"""
@@ -763,17 +621,9 @@ class TextPreprocessor:
             for doc in documents:
                 doc.page_content = self.normalize_text(doc.page_content)
 
-        # Filter out invalid text
-        valid_documents = [doc for doc in documents if self.is_valid_text(doc.page_content)]
-
-        log_info(
-            f"Text validation: {len(documents)} -> {len(valid_documents)} documents (min length: {self.min_text_length})",
-            self.config,
-        )
-
-        # Deduplicate
-        unique_documents = self.deduplicate_documents(valid_documents)
-
+        with_words = [doc for doc in documents if re.search(r"[^\W_]", doc.page_content)]
+        unique_documents = self.deduplicate_documents(with_words)
+        log_info(f"{len(documents)} pages, {len(with_words)} with words, {len(unique_documents)} different", self.config)
         return unique_documents
 
 
@@ -836,7 +686,9 @@ class TextChunker:
                 # Clean chunk boundaries
                 chunk = self._clean_chunk_boundaries(chunk)
 
-                if len(chunk.strip()) < self.chunking_config.min_chunk_size:
+                # Of a text in several parts, a short last one is left out
+                is_last = 0 < i == len(chunks) - 1
+                if not chunk or (is_last and len(chunk) < self.chunking_config.min_chunk_size):
                     continue
 
                 # Create new document with chunk
@@ -904,7 +756,7 @@ class DocumentIngestor:
         self.embedding_manager = EmbeddingManager(config=config)
         self.vector_store = vector_store or create_vector_store(config=config)
 
-    def ingest_file(self, file_path: str | Path) -> tuple[bool, DocumentMetadata, list[str]]:
+    def ingest_file(self, file_path: str | Path) -> tuple[int, bool]:
         """
         Ingest a single file, in place of what the index had of it. If it fails, that stays.
 
@@ -912,191 +764,46 @@ class DocumentIngestor:
             file_path: Path to file to ingest
 
         Returns:
-            Tuple of (success, metadata, errors)
+            The number of its passages, and whether the index had the file before
+
+        Raises:
+            UnreadableFileError: If the file can't be read
         """
         file_path = Path(file_path)
-        errors = []
 
-        try:
-            # Get file info
-            metadata = self.processor.get_file_info(file_path)
+        file_hash, documents = self.processor.load_with_hash(file_path)
+        pages = self.preprocessor.preprocess_documents(documents)
+        chunks = self.chunker.chunk_documents(pages)
+        if not chunks:
+            raise UnreadableFileError("No text found" + (". Is it a scan?" if file_path.suffix.lower() == ".pdf" else ""))
 
-            # Load document
-            documents = self.processor.load_document(file_path)
-
-            if not documents:
-                errors.append(f"No content extracted from {file_path}")
-                return False, metadata, errors
-
-            # Preprocess
-            documents = self.preprocessor.preprocess_documents(documents)
-
-            if not documents:
-                errors.append(f"All content filtered out during preprocessing for {file_path}")
-                return False, metadata, errors
-
-            # Chunk
-            chunks = self.chunker.chunk_documents(documents)
-
-            if not chunks:
-                errors.append(f"No chunks created for {file_path}")
-                return False, metadata, errors
-
-            # Extract text content from chunks
-            chunk_texts = [chunk.page_content for chunk in chunks]
-
-            # Generate embeddings
-            log_debug(f"Generating embeddings for {len(chunk_texts)} chunks", self.config)
-            embeddings = self.embedding_manager.encode_batch(chunk_texts)
-
-            # The hash is from before the file was read: one that changed since counts as changed next time
-            chunk_metadatas = self.vector_store.create_passage_metadata(
-                file_path, metadata.file_hash, from_loader=[chunk.metadata for chunk in chunks]
-            )
-
-            self.vector_store.replace_document(file_path, chunk_texts, embeddings, chunk_metadatas)
-
-            # Update metadata
-            metadata.chunk_count = len(chunks)
-            metadata.ingestion_timestamp = datetime.now().isoformat()
-
-            log_info(f"Successfully ingested {file_path}: {len(chunks)} chunks", self.config)
-            return True, metadata, errors
-
-        except Exception as e:
-            error_msg = f"Failed to ingest {file_path}: {e}"
-            log_error(error_msg, self.config)
-            errors.append(error_msg)
-            return False, metadata if "metadata" in locals() else None, errors
-
-    def ingest_directory(
-        self,
-        directory_path: str | Path,
-        recursive: bool = True,
-        max_workers: int = 4,
-        skip_existing: bool = False,
-        clear_existing: bool = False,
-        progress_callback: Callable[[int, int, str], None] | None = None,
-    ) -> IngestionStats:
-        """
-        Ingest all supported files from a directory.
-
-        Args:
-            directory_path: Path to directory
-            recursive: Whether to search recursively
-            max_workers: Number of parallel workers
-            skip_existing: Whether to skip files whose present content is in the vector store
-            clear_existing: Whether to remove every document that is not in this directory
-            progress_callback: Optional callback(current, total, filename) for progress updates
-
-        Returns:
-            IngestionStats with results
-        """
-        import time
-
-        start_time = time.time()
-        directory_path = Path(directory_path)
-
-        if not directory_path.exists() or not directory_path.is_dir():
-            log_error(f"Directory not found: {directory_path}", self.config)
-            return IngestionStats()
-
-        # Find all supported files
-        files = []
-        pattern = "**/*" if recursive else "*"
-
-        for ext in SUPPORTED_EXTENSIONS.keys():
-            files.extend(directory_path.glob(f"{pattern}{ext}"))
-
-        if not files:
-            log_warning(f"No supported files found in {directory_path}", self.config)
-            return IngestionStats()
-
-        log_info(f"Found {len(files)} files to ingest from {directory_path}", self.config)
-
-        all_files = files
-        stats = IngestionStats(total_files=len(files))
-
-        # Optionally skip files already present in the vector store
-        if skip_existing:
-            try:
-                filtered_files = []
-                skipped_count = 0
-
-                for f in files:
-                    try:
-                        if self.vector_store.holds(f, self.processor.get_file_hash(f)):
-                            skipped_count += 1
-                            continue
-                    except Exception as e:
-                        log_warning(f"Could not compute hash for {f}: {e}", self.config)
-
-                    filtered_files.append(f)
-
-                log_info(f"skip_existing enabled: skipped {skipped_count} files", self.config)
-                files = filtered_files
-                stats.total_files = len(files)
-            except Exception as e:
-                log_warning(f"Failed to check existing files for skip_existing: {e}", self.config)
-
-        # Process files in parallel
-        with ThreadPoolExecutor(max_workers=max_workers) as executor:
-            futures = {executor.submit(self.ingest_file, file): file for file in files}
-            completed_count = 0
-
-            with tqdm(total=len(files), desc="Ingesting files") as pbar:
-                for future in as_completed(futures):
-                    file = futures[future]
-                    completed_count += 1
-
-                    # Call progress callback if provided
-                    if progress_callback:
-                        try:
-                            progress_callback(completed_count, len(files), str(file))
-                        except Exception as cb_err:
-                            log_warning(f"Progress callback error: {cb_err}", self.config)
-
-                    try:
-                        success, metadata, errors = future.result()
-
-                        if success:
-                            stats.successful_files += 1
-                            if metadata:
-                                stats.total_chunks += metadata.chunk_count
-                        else:
-                            stats.failed_files += 1
-                            for error in errors:
-                                stats.add_error(error)
-
-                    except Exception as e:
-                        stats.failed_files += 1
-                        error_msg = f"Unexpected error processing {file}: {e}"
-                        stats.add_error(error_msg)
-                        log_error(error_msg, self.config)
-
-                    pbar.update(1)
-
-        if clear_existing:
-            self._clear_all_but(all_files, stats)
-
-        stats.processing_time = time.time() - start_time
-        stats.total_embeddings = stats.total_chunks  # One embedding per chunk
-
-        log_info(
-            f"Ingestion complete: {stats.successful_files}/{stats.total_files} files, "
-            f"{stats.total_chunks} chunks in {stats.processing_time:.2f}s",
-            self.config,
+        texts = [chunk.page_content for chunk in chunks]
+        embeddings = self.embedding_manager.encode_batch(texts)
+        metadatas = self.vector_store.create_passage_metadata(
+            file_path, file_hash, from_loader=[chunk.metadata for chunk in chunks]
         )
+        replaced = self.vector_store.replace_document(file_path, texts, embeddings, metadatas)
 
-        return stats
+        log_info(f"Successfully ingested {file_path}: {len(chunks)} passages", self.config)
+        return len(chunks), replaced
 
-    def _clear_all_but(self, files: list[Path], stats: IngestionStats) -> None:
-        """Clear the index after an ingest, so that one that brings nothing in doesn't leave it empty."""
-        if not stats.successful_files:
-            log_warning("No file could be ingested, so the existing documents stay", self.config)
-            return
-        # A file of this ingest that failed keeps its old version, as without clearing
-        self.vector_store.keep_only(document_id(file) for file in files)
+    def _find_files(self, folder: Path, recursive: bool) -> tuple[list[Path], int]:
+        """The supported files in a folder, and the number of the others."""
+        supported, others = [], 0
+        for path in sorted(folder.rglob("*") if recursive else folder.glob("*")):
+            if _is_office_lock(path) or not path.is_file():
+                continue
+            if path.suffix.lower() in SUPPORTED_EXTENSIONS:
+                supported.append(path)
+            else:
+                others += 1
+        return supported, others
+
+    def _is_unchanged(self, file: Path) -> bool:
+        try:
+            return self.vector_store.holds(file, self.processor.get_file_hash(file))
+        except OSError:
+            return False  # ingesting it will say why
 
     def ingest_knowledge_base(
         self,
@@ -1104,54 +811,60 @@ class DocumentIngestor:
         clear_existing: bool = False,
         skip_existing: bool = False,
         recursive: bool = True,
-        progress_callback: Callable[[int, int, str], None] | None = None,
+        max_workers: int = 4,
     ) -> IngestionStats:
         """
-        Ingest files from knowledge base path(s).
+        Ingest a file, or all supported files of a folder.
 
         Args:
             source_path: Path to file or directory
             clear_existing: Whether to remove all other documents once the new ones are in
             skip_existing: Whether to skip files whose present content is in the vector store
             recursive: Whether to search subdirectories
-            progress_callback: Optional callback(current, total, filename) for progress updates
+            max_workers: Number of parallel workers
 
         Returns:
             IngestionStats with results
         """
+        start_time = time.time()
         source_path = Path(source_path)
+        stats = IngestionStats()
 
-        if source_path.is_file():
-            if progress_callback:
-                progress_callback(0, 1, str(source_path))
-            success, metadata, errors = self.ingest_file(source_path)
-            stats = IngestionStats(total_files=1)
-            if success:
-                stats.successful_files = 1
-                if metadata:
-                    stats.total_chunks = metadata.chunk_count
-            else:
-                stats.failed_files = 1
-                for error in errors:
-                    stats.add_error(error)
-            if clear_existing:
-                self._clear_all_but([source_path], stats)
-            if progress_callback:
-                progress_callback(1, 1, str(source_path))
-            return stats
-
-        elif source_path.is_dir():
-            return self.ingest_directory(
-                source_path,
-                recursive=recursive,
-                skip_existing=skip_existing and not clear_existing,
-                clear_existing=clear_existing,
-                progress_callback=progress_callback,
-            )
-
+        if source_path.is_dir():
+            files, stats.unsupported = self._find_files(source_path, recursive)
         else:
-            log_error(f"Path not found: {source_path}", self.config)
-            return IngestionStats()
+            files = [source_path]
+        log_info(f"{len(files)} files to ingest from {source_path}", self.config)
+
+        new_files = files
+        if skip_existing and not clear_existing:
+            new_files = [file for file in files if not self._is_unchanged(file)]
+            stats.unchanged = len(files) - len(new_files)
+
+        with ThreadPoolExecutor(max_workers=max_workers) as executor:
+            futures = {executor.submit(self.ingest_file, file): file for file in new_files}
+            for future in tqdm(as_completed(futures), total=len(futures), desc="Ingesting files"):
+                try:
+                    passages, replaced = future.result()
+                except Exception as e:
+                    log_error(f"Failed to ingest {futures[future]}: {e}", self.config)
+                    stats.failures.append(Failure(str(futures[future]), str(e) or type(e).__name__))
+                    continue
+                stats.total_chunks += passages
+                if replaced:
+                    stats.replaced += 1
+                else:
+                    stats.added += 1
+        stats.failures.sort(key=lambda failure: failure.file)
+
+        # Only now, so that an ingest that brings nothing in doesn't leave the index empty. A file of
+        # this ingest that failed keeps its old version, as without clearing.
+        if clear_existing and (stats.added or stats.replaced):
+            self.vector_store.keep_only(document_id(file) for file in files)
+
+        stats.processing_time = time.time() - start_time
+        log_info(f"Ingestion complete: {stats.message}, in {stats.processing_time:.2f}s", self.config)
+        return stats
 
     def follow(self, file: ChangedFile) -> bool:
         """
@@ -1163,16 +876,13 @@ class DocumentIngestor:
         Returns:
             Whether the index changed
         """
-        if Path(file.path).suffix.lower() not in SUPPORTED_EXTENSIONS:
+        if _is_office_lock(file.path) or Path(file.path).suffix.lower() not in SUPPORTED_EXTENSIONS:
             return False
 
         file_hash = self.processor.get_file_hash(file.path)
         changed = not self.vector_store.holds(file.path, file_hash)
         if changed:
-            success, _, errors = self.ingest_file(file.path)
-            if not success:
-                log_error(f"Watchdog ingestion failed: {file.path} - {errors}", self.config)
-                return False
+            self.ingest_file(file.path)
 
         # A moved file takes the place of its old self. Another one may have the old path by now.
         moved_from = file.renamed_from | {

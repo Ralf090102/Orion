@@ -46,30 +46,34 @@ class IngestRequest(BaseModel):
         }
 
 
-class IngestionStats(BaseModel):
-    """Statistics from ingestion operation."""
+class IngestionFailure(BaseModel):
+    """A file that didn't get in."""
 
-    total_files: int = Field(default=0, description="Total files processed")
-    successful_files: int = Field(default=0, description="Successfully ingested files")
-    failed_files: int = Field(default=0, description="Failed file ingestions")
-    success_rate: float = Field(default=0.0, description="Success rate percentage")
-    total_chunks: int = Field(default=0, description="Total chunks created")
+    file: str = Field(..., description="Full path of the file")
+    reason: str = Field(..., description="Why, in plain words", examples=["The file is empty"])
+
+
+class IngestionStats(BaseModel):
+    """The report of an ingest. The four numbers count every file once."""
+
+    added: int = Field(default=0, description="Files that are new")
+    replaced: int = Field(default=0, description="Files that took the place of their old version")
+    failed: int = Field(default=0, description="Files that could not be ingested")
+    unsupported: int = Field(default=0, description="Files of a kind that is not supported")
+    failures: list[IngestionFailure] = Field(default_factory=list, description="Each failed file, and why")
+    total_chunks: int = Field(default=0, description="Number of passages written")
     processing_time: float = Field(default=0.0, description="Processing time in seconds")
-    errors: list[str] = Field(default_factory=list, description="List of error messages")
 
     class Config:
         json_schema_extra = {
             "example": {
-                "total_files": 42,
-                "successful_files": 40,
-                "failed_files": 2,
-                "success_rate": 95.2,
+                "added": 18,
+                "replaced": 2,
+                "failed": 1,
+                "unsupported": 0,
+                "failures": [{"file": "D:\\Books\\scan.pdf", "reason": "No text found. Is it a scan?"}],
                 "total_chunks": 1523,
                 "processing_time": 12.45,
-                "errors": [
-                    "Failed to process file.pdf: Invalid format",
-                    "Failed to process doc.docx: File corrupted",
-                ],
             }
         }
 
@@ -80,12 +84,12 @@ class IngestResponse(BaseModel):
     status: str = Field(
         ...,
         description="Status of ingestion operation",
-        examples=["success", "partial", "failed"],
+        examples=["success", "partial", "failed", "empty"],
     )
     message: str = Field(
         ...,
         description="Human-readable status message",
-        examples=["Successfully ingested 42 files"],
+        examples=["18 added, 2 replaced, 1 failed"],
     )
     stats: IngestionStats = Field(..., description="Detailed ingestion statistics")
     timestamp: datetime = Field(
@@ -96,16 +100,16 @@ class IngestResponse(BaseModel):
     class Config:
         json_schema_extra = {
             "example": {
-                "status": "success",
-                "message": "Successfully ingested 42 files into knowledge base",
+                "status": "partial",
+                "message": "18 added, 2 replaced, 1 failed",
                 "stats": {
-                    "total_files": 42,
-                    "successful_files": 42,
-                    "failed_files": 0,
-                    "success_rate": 100.0,
+                    "added": 18,
+                    "replaced": 2,
+                    "failed": 1,
+                    "unsupported": 0,
+                    "failures": [{"file": "D:\\Books\\scan.pdf", "reason": "No text found. Is it a scan?"}],
                     "total_chunks": 1523,
                     "processing_time": 12.45,
-                    "errors": [],
                 },
                 "timestamp": "2026-01-25T14:30:00",
             }
@@ -165,13 +169,17 @@ class IngestionTask(BaseModel):
         default=None,
         description="Task completion timestamp",
     )
+    message: str | None = Field(
+        default=None,
+        description="The report in a line, once every file was tried",
+    )
     stats: IngestionStats | None = Field(
         default=None,
-        description="Statistics (available when completed)",
+        description="The report, once every file was tried. If no file got in, the task counts as failed",
     )
     error: str | None = Field(
         default=None,
-        description="Error message (if failed)",
+        description="Why the task ended without a report",
     )
 
     class Config:
@@ -183,6 +191,7 @@ class IngestionTask(BaseModel):
                 "progress": 67.5,
                 "started_at": "2026-01-25T14:28:00",
                 "completed_at": None,
+                "message": None,
                 "stats": None,
                 "error": None,
             }

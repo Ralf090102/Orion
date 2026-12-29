@@ -6,7 +6,6 @@ Endpoints for document ingestion, knowledge base management, and file processing
 
 import logging
 import threading
-import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
@@ -75,76 +74,50 @@ def _update_task(task_id: str, **kwargs):
                 setattr(_ingestion_tasks[task_id], key, value)
 
 
-def _background_ingestion(task_id: str, path: str, clear_existing: bool, config: OrionConfig):
+def _ingest(request: IngestRequest, config: OrionConfig, wait: bool = False) -> IngestResponse:
+    """Ingest what a request asks for, and report on it. Both ways in use this."""
+    logger.info(f"Starting ingestion: {request.path}")
+    stats = ingest_documents(
+        source_path=request.path,
+        config=config,
+        clear_existing=request.clear_existing,
+        recursive=request.recursive,
+        wait=wait,
+    )
+    reset_retriever()  # to pick up the new documents
+    return IngestResponse(
+        status=stats.status,
+        message=stats.message,
+        stats=IngestionStats.model_validate(stats, from_attributes=True),
+    )
+
+
+def _background_ingestion(task_id: str, request: IngestRequest, config: OrionConfig):
     """
     Background task for document ingestion.
 
     Args:
         task_id: Task identifier
-        path: Path to ingest
-        clear_existing: Clear KB before ingestion
+        request: What to ingest, and how
         config: Configuration instance
     """
+    _update_task(task_id, status="running", started_at=datetime.now(), progress=10.0)
     try:
-        # Update task status
-        start_time = datetime.now()
-        _update_task(
-            task_id,
-            status="running",
-            started_at=start_time,
-            progress=10.0,
-        )
-
-        logger.info(f"Starting ingestion task {task_id}: {path}")
-
-        # Perform ingestion
-        stats = ingest_documents(
-            source_path=path,
-            config=config,
-            clear_existing=clear_existing,
-            wait=True,
-        )
-
-        # Calculate processing time
-        end_time = datetime.now()
-        processing_time = (end_time - start_time).total_seconds()
-
-        # Convert stats to IngestionStats model
-        ingestion_stats = IngestionStats(
-            total_files=stats.total_files,
-            successful_files=stats.successful_files,
-            failed_files=stats.failed_files,
-            success_rate=stats.success_rate,
-            total_chunks=stats.total_chunks,
-            processing_time=processing_time,
-            errors=stats.errors[:10] if stats.errors else [],  # Limit to 10 errors
-        )
-
-        # Update task as completed
-        _update_task(
-            task_id,
-            status="completed",
-            completed_at=end_time,
-            progress=100.0,
-            stats=ingestion_stats,
-        )
-
-        # Reset retriever to pick up new documents
-        reset_retriever()
-
-        logger.info(
-            f"Completed ingestion task {task_id}: {stats.successful_files}/{stats.total_files} files in {processing_time:.2f}s"
-        )
-
+        report = _ingest(request, config, wait=True)
     except Exception as e:
         logger.error(f"Ingestion task {task_id} failed: {e}", exc_info=True)
-        _update_task(
-            task_id,
-            status="failed",
-            completed_at=datetime.now(),
-            progress=0.0,
-            error=str(e),
-        )
+        _update_task(task_id, status="failed", completed_at=datetime.now(), progress=0.0, error=str(e))
+        return
+
+    _update_task(
+        task_id,
+        completed_at=datetime.now(),
+        progress=100.0,
+        message=report.message,
+        stats=report.stats,
+        # The last one: whoever sees a finished task finds its report
+        status="failed" if report.status == "failed" else "completed",
+    )
 
 
 # ========== SYNCHRONOUS INGESTION ==========
@@ -170,7 +143,8 @@ def ingest_sync(
         config: Configuration instance (injected)
 
     Returns:
-        IngestResponse with statistics
+        IngestResponse with the report. Its status is success, partial (some files failed), failed (no file
+        got in) or empty (there was no supported file)
 
     Raises:
         HTTPException: 404 if the path doesn't exist, 409 if another change is running, 500 if ingestion fails
@@ -184,53 +158,7 @@ def ingest_sync(
         )
 
     try:
-        start_time = time.time()
-
-        logger.info(f"Starting synchronous ingestion: {request.path}")
-
-        # Perform ingestion
-        stats = ingest_documents(
-            source_path=request.path,
-            config=config,
-            clear_existing=request.clear_existing,
-        )
-
-        processing_time = time.time() - start_time
-
-        # Convert to response model
-        ingestion_stats = IngestionStats(
-            total_files=stats.total_files,
-            successful_files=stats.successful_files,
-            failed_files=stats.failed_files,
-            success_rate=stats.success_rate,
-            total_chunks=stats.total_chunks,
-            processing_time=processing_time,
-            errors=stats.errors[:10] if stats.errors else [],
-        )
-
-        # Reset retriever to pick up new documents
-        reset_retriever()
-
-        # Determine status
-        if stats.failed_files == 0:
-            status_str = "success"
-            message = f"Successfully ingested {stats.successful_files} file(s)"
-        elif stats.successful_files > 0:
-            status_str = "partial"
-            message = f"Partially completed: {stats.successful_files} succeeded, {stats.failed_files} failed"
-        else:
-            status_str = "failed"
-            message = f"Ingestion failed: {stats.failed_files} file(s) failed"
-
-        logger.info(f"Ingestion complete: {message}")
-
-        return IngestResponse(
-            status=status_str,
-            message=message,
-            stats=ingestion_stats,
-            timestamp=datetime.now(),
-        )
-
+        return _ingest(request, config)
     except ChangeRunningError as e:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
     except Exception as e:
@@ -284,8 +212,7 @@ async def ingest_async(
     _background_ingests.submit(
         _background_ingestion,
         task_id=task_id,
-        path=request.path,
-        clear_existing=request.clear_existing,
+        request=request,
         config=config,
     )
 

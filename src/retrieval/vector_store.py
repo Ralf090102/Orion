@@ -5,7 +5,9 @@ Handles document storage, retrieval, and index management.
 
 import hashlib
 import os
-from collections.abc import Iterable
+import threading
+import time
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
@@ -45,7 +47,6 @@ class FileType(str, Enum):
     # Office documents
     PDF = "pdf"
     DOCX = "docx"
-    DOC = "doc"
     PPTX = "pptx"
     XLSX = "xlsx"
 
@@ -81,7 +82,6 @@ SUPPORTED_TEXT_TYPES = {
     FileType.XML,
     FileType.PDF,
     FileType.DOCX,
-    FileType.DOC,
     FileType.PPTX,
     FileType.XLSX,
     FileType.PY,
@@ -114,6 +114,26 @@ def document_id(file_path: str | Path) -> str:
 def _id_of_stored_path(source_file: str) -> str:
     # No resolve() here: a stored path is resolved already, and its drive may be asleep or gone
     return hashlib.sha256(os.fsencode(os.path.normcase(source_file))).hexdigest()[:16]
+
+
+PASSAGES_AT_ONCE = 50
+
+_changing = threading.Lock()
+
+
+def _in_parts(count: int, change: Callable[[slice], None]) -> None:
+    """
+    Write or delete many passages, a part at a time.
+
+    Chroma holds Python's lock while it does so, for a whole second with 1,500 passages. The rest of the
+    app needs the lock several times for a single answer, hence the pause, in which nobody else writes.
+    """
+    for start in range(0, count, PASSAGES_AT_ONCE):
+        end = start + PASSAGES_AT_ONCE
+        with _changing:
+            change(slice(start, end))
+            if end < count:
+                time.sleep(0.01)
 
 
 @dataclass
@@ -177,6 +197,7 @@ class ChromaVectorStore:
             settings = Settings(
                 persist_directory=str(persist_dir),
                 anonymized_telemetry=False,
+                chroma_product_telemetry_impl="src.retrieval.chroma_events.NoEvents",
             )
 
             # Create persistent client
@@ -343,18 +364,17 @@ class ChromaVectorStore:
         return self.collection.get(ids=ids, include=include) if ids else {"ids": []}
 
     def _write(self, ids: list[str], texts: list[str], embeddings: list[list[float]], metadatas: list[dict[str, Any]]) -> None:
-        size = self.client.get_max_batch_size()
-        for start in range(0, len(ids), size):
-            part = slice(start, start + size)
+        def write(part: slice) -> None:
             self.collection.upsert(ids=ids[part], documents=texts[part], embeddings=embeddings[part], metadatas=metadatas[part])
 
+        _in_parts(len(ids), write)
+
     def _delete(self, ids: list[str]) -> None:
-        if ids:  # Chroma reads an empty list as a mistake
-            self.collection.delete(ids=ids)
+        _in_parts(len(ids), lambda part: self.collection.delete(ids=ids[part]))
 
     def replace_document(
         self, file_path: str | Path, texts: list[str], embeddings: list[list[float]], metadatas: list[dict[str, Any]]
-    ) -> None:
+    ) -> bool:
         """
         Write a file's passages in place of the ones it had. If that fails, the old ones are put back.
 
@@ -363,6 +383,9 @@ class ChromaVectorStore:
             texts: The passages
             embeddings: One vector per passage
             metadatas: From create_passage_metadata
+
+        Returns:
+            Whether the file had passages before
 
         Raises:
             Exception: If the passages could not be written
@@ -384,6 +407,7 @@ class ChromaVectorStore:
             raise
 
         log_success(f"{file_path}: {len(ids)} passages in place of {len(old['ids'])}", config=self.config)
+        return bool(old["ids"])
 
     def holds(self, file_path: str | Path, file_hash: str) -> bool:
         """Whether the index has this file, under this very path, with this content and no other."""
@@ -623,7 +647,7 @@ class ChromaVectorStore:
         try:
             all_data = self.collection.get()
             if all_data["ids"]:
-                self.collection.delete(ids=all_data["ids"])
+                self._delete(all_data["ids"])
                 log_info(f"Cleared {len(all_data['ids'])} documents from collection", config=self.config)
             else:
                 log_info("Collection already empty", config=self.config)

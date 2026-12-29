@@ -163,7 +163,6 @@ class PreprocessingConfig(BaseConfig):
     """Text preprocessing configuration"""
 
     similarity_threshold: float = 0.85
-    min_text_length: int = 50
     enable_deduplication: bool = True
     enable_normalization: bool = True
 
@@ -172,7 +171,6 @@ class PreprocessingConfig(BaseConfig):
         """Load preprocessing configuration from environment variables"""
         return cls(
             similarity_threshold=get_env_float("ORION_PREPROCESSING_SIMILARITY_THRESHOLD", 0.85),
-            min_text_length=get_env_int("ORION_PREPROCESSING_MIN_TEXT_LENGTH", 50),
             enable_deduplication=get_env_bool("ORION_PREPROCESSING_ENABLE_DEDUPLICATION", True),
             enable_normalization=get_env_bool("ORION_PREPROCESSING_ENABLE_NORMALIZATION", True),
         )
@@ -181,8 +179,6 @@ class PreprocessingConfig(BaseConfig):
         """Validate preprocessing configuration"""
         if not 0.0 <= self.similarity_threshold <= 1.0:
             raise ValueError("similarity_threshold must be between 0.0 and 1.0")
-        if self.min_text_length <= 0:
-            raise ValueError("min_text_length must be positive")
 
 
 @dataclass

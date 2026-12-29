@@ -1,4 +1,4 @@
-"""While one request waits for the model or the search, the others are answered.
+"""While one request waits for the model, the search or the documents, the others are answered.
 
 The fakes hold the request until the test lets it go, or for 3 seconds. On the event loop itself,
 /health would come back only after that.
@@ -15,6 +15,7 @@ from backend.dependencies import (
     get_retriever_dependency,
     get_session_manager_dependency,
 )
+from src.core.ingest import IngestionStats
 from src.generation.generate import GenerationResult
 from src.generation.session_manager import SessionManager
 from src.utilities.config import TimingBreakdown
@@ -42,6 +43,10 @@ class Held:
         self._hold()
         return GenerationResult("answer", [], "factual", "chat", {}, False, TimingBreakdown())
 
+    def ingest_documents(self, **_):
+        self._hold()
+        return IngestionStats(added=1)
+
 
 @pytest.mark.parametrize(
     ("path", "body"),
@@ -50,10 +55,12 @@ class Held:
         ("/api/ask", {"query": "one"}),
         ("/api/ask/stream", {"query": "one"}),
         ("/api/query", {"query": "one"}),
+        ("/api/ingest", {"path": "."}),
     ],
 )
-def test_health_answers_meanwhile(client, path, body):
+def test_health_answers_meanwhile(client, monkeypatch, path, body):
     held, chats = Held(), SessionManager()
+    monkeypatch.setattr("backend.api.ingestion.ingest_documents", held.ingest_documents)
     chats.create_session(session_id="s1")
     client.app.dependency_overrides[get_generator_dependency] = lambda: held
     client.app.dependency_overrides[get_retriever_dependency] = lambda: held

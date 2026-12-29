@@ -223,6 +223,7 @@ def ingest(
         console.print("   Press Ctrl+C to stop\n", style="dim")
 
         try:
+            config.watchdog.recursive = recursive
             ingestor, watcher = ingest_with_watchdog([str(path_obj)], config=config)
 
             # Show initial stats
@@ -256,34 +257,37 @@ def ingest(
 
             # Display results
             console.print()
-            result_table = Table(
-                title="✅ Ingestion Complete",
-                show_header=True,
-                header_style="bold green",
-            )
+            titles = {
+                "success": "✅ Ingestion Complete",
+                "partial": "⚠️  Some files failed",
+                "failed": "❌ No file got in",
+                "empty": "No supported files in this folder",
+            }
+            result_table = Table(title=titles[stats.status], show_header=True, header_style="bold green")
             result_table.add_column("Metric", style="cyan")
             result_table.add_column("Value", style="green", justify="right")
 
-            result_table.add_row("Total Files", str(stats.total_files))
-            result_table.add_row("Successful", str(stats.successful_files))
-            result_table.add_row("Failed", str(stats.failed_files))
-            result_table.add_row("Success Rate", f"{stats.success_rate:.1f}%")
+            result_table.add_row("Added", str(stats.added))
+            result_table.add_row("Replaced", str(stats.replaced))
+            result_table.add_row("Unchanged", str(stats.unchanged))
+            result_table.add_row("Failed", str(stats.failed))
+            result_table.add_row("Not supported", str(stats.unsupported))
             result_table.add_row("Total Chunks", str(stats.total_chunks))
             result_table.add_row("Processing Time", f"{elapsed:.2f}s")
 
             console.print(result_table)
 
-            # Show errors if any
-            if stats.errors:
-                console.print("\n⚠️  Errors:", style="bold yellow")
-                for error in stats.errors[:5]:  # Show first 5 errors
-                    console.print(f"  • {error}", style="yellow")
-                if len(stats.errors) > 5:
-                    console.print(f"  ... and {len(stats.errors) - 5} more errors", style="dim")
+            if stats.failures:
+                console.print("\n⚠️  Failed:", style="bold yellow")
+                for failure in stats.failures:
+                    console.print(f"  • {failure.file}: {failure.reason}", style="yellow", markup=False)
 
         except Exception as e:
             console.print(f"\n❌ Ingestion failed: {e}", style="bold red")
             raise typer.Exit(1)
+
+    if stats.status == "failed":
+        raise typer.Exit(1)
 
 
 # ========== QUERY COMMAND ==========
@@ -587,7 +591,7 @@ def formats():
 
     # Group by category
     categories = {
-        "Documents": [".pdf", ".docx", ".doc", ".pptx", ".xlsx", ".txt", ".md", ".rtf"],
+        "Documents": [".pdf", ".docx", ".pptx", ".xlsx", ".txt", ".md", ".rtf"],
         "Data": [".csv", ".json", ".xml", ".yaml", ".yml"],
         "Code": [
             ".py",

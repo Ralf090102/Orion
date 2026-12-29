@@ -223,7 +223,7 @@ async def get_formats():
 
         # Group by category
         categories = {
-            "Documents": [".pdf", ".docx", ".doc", ".pptx", ".xlsx", ".txt", ".md", ".rtf"],
+            "Documents": [".pdf", ".docx", ".pptx", ".xlsx", ".txt", ".md", ".rtf"],
             "Data": [".csv", ".json", ".xml", ".yaml", ".yml"],
             "Code": [
                 ".py",
