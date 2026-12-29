@@ -7,6 +7,8 @@ import logging
 import ollama
 from fastapi import APIRouter, Depends, HTTPException, status
 
+from backend import saved_settings
+from backend.api.settings import refusals
 from backend.dependencies import get_config_dependency
 from backend.models.models import (
     ModelConfig,
@@ -111,8 +113,8 @@ async def update_model_config(request: UpdateModelRequest, config: OrionConfig =
             logger.warning(f"Could not verify model existence: {e}")
             # Continue anyway - user might know better
 
-        # Update the singleton config instance
-        config.rag.llm.model = request.model
+        with refusals():
+            saved_settings.change(config, {"llm": {"model": request.model}})
 
         logger.info(f"✅ Updated active LLM model to: {request.model}")
 
@@ -151,7 +153,7 @@ async def update_llm_parameters(request: UpdateLLMConfigRequest, config: OrionCo
     Allows updating:
     - temperature: Text generation randomness (0.0-2.0)
     - top_p: Nucleus sampling parameter (0.0-1.0)
-    - max_tokens: Maximum tokens to generate (null for unlimited)
+    - max_tokens: Maximum tokens to generate (null for unlimited, left out for no change)
     - timeout: Request timeout in seconds
     - system_prompt: System prompt for the LLM
 
@@ -167,41 +169,20 @@ async def update_llm_parameters(request: UpdateLLMConfigRequest, config: OrionCo
         Updated ModelConfig with all current settings
 
     Raises:
-        HTTPException: If validation fails or update fails
+        HTTPException: If validation fails, a value is set by an environment variable (409), or it can't be saved
     """
     try:
-        # Update only the provided fields
-        if request.temperature is not None:
-            if not 0.0 <= request.temperature <= 2.0:
-                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Temperature must be between 0.0 and 2.0")
-            config.rag.llm.temperature = request.temperature
-            logger.info(f"Updated temperature to: {request.temperature}")
+        # max_tokens is the only one that can be null, for no limit
+        values = {
+            name: value
+            for name, value in request.model_dump(exclude_unset=True).items()
+            if value is not None or name == "max_tokens"
+        }
+        if not values.get("system_prompt", "a prompt").strip():
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="system_prompt cannot be empty")
 
-        if request.top_p is not None:
-            if not 0.0 <= request.top_p <= 1.0:
-                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="top_p must be between 0.0 and 1.0")
-            config.rag.llm.top_p = request.top_p
-            logger.info(f"Updated top_p to: {request.top_p}")
-
-        if request.max_tokens is not None:
-            if request.max_tokens < 1:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST, detail="max_tokens must be at least 1 (or null for unlimited)"
-                )
-            config.rag.llm.max_tokens = request.max_tokens
-            logger.info(f"Updated max_tokens to: {request.max_tokens}")
-
-        if request.timeout is not None:
-            if request.timeout < 1:
-                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="timeout must be at least 1 second")
-            config.rag.llm.timeout = request.timeout
-            logger.info(f"Updated timeout to: {request.timeout}")
-
-        if request.system_prompt is not None:
-            if not request.system_prompt.strip():
-                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="system_prompt cannot be empty")
-            config.rag.llm.system_prompt = request.system_prompt
-            logger.info("Updated system_prompt")
+        with refusals():
+            saved_settings.change(config, {"llm": values})
 
         logger.info("✅ LLM configuration parameters updated successfully")
 

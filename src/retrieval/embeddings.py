@@ -182,8 +182,8 @@ class EmbeddingManager:
             raise RuntimeError(f"Embedding model failed to load: {e}")
 
     def _get_cache_key(self, text: str) -> str:
-        """Generate cache key for text."""
-        return hashlib.md5(text.encode("utf-8")).hexdigest()
+        """Generate cache key for text. Each model has its own embedding of it."""
+        return hashlib.md5(f"{self.config.rag.embedding.model}\n{text}".encode()).hexdigest()
 
     def _load_from_cache(self, cache_key: str) -> list[float] | None:
         """Load embedding from cache if available."""

@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Optional, TypeVar
 
 from fastapi import Depends, HTTPException, status
 
+from backend import saved_settings
 from src.generation.generate import AnswerGenerator
 from src.generation.session_manager import SessionManager, get_session_manager
 from src.retrieval.retriever import OrionRetriever
@@ -79,10 +80,10 @@ def _build_config() -> OrionConfig:
     """
     Build the app configuration.
 
-    get_config() defaults to from_env=False and otherwise ignores env vars
-    entirely, so ORION_VECTORSTORE_PERSIST_DIRECTORY (set by Rust alongside
-    ORION_DATA_DIR) would silently do nothing without this explicit override.
-    Same "survive reinstalls" motivation as _session_storage_dir() above.
+    get_config() ignores the environment, so the folders are set here, below
+    ORION_DATA_DIR. Same "survive reinstalls" motivation as
+    _session_storage_dir() above. The values of the settings page and of the
+    language model come from saved_settings.
 
     The TTS audio cache (config.tts.cache_dir) had the identical CWD-relative
     default ("./data/tts/cache") and was missed in the original sweep -- it's
@@ -96,6 +97,7 @@ def _build_config() -> OrionConfig:
         config.rag.vectorstore.persist_directory = str(Path(data_dir) / "chroma-data")
         config.tts.cache_dir = Path(data_dir) / "tts-cache"
         config.system.storage.temp_directory = str(Path(data_dir) / "temp")
+    saved_settings.load(config)
     return config
 
 
@@ -315,15 +317,15 @@ def get_generator_dependency(config: OrionConfig = Depends(get_config_dependency
 
 
 # ========== UTILITY FUNCTIONS ==========
-def reset_generator():
+def renew_search():
     """
-    Reset generator instance (useful for config changes).
+    Give /api/query and the chat a new retriever, after a change of what it loads only once.
 
-    Call this after updating configuration to force re-initialization.
+    The generator itself stays, because an open chat holds on to it.
     """
-    global _generator
-    _generator = None
-    logger.info("Generator instance reset")
+    reset_retriever()
+    if _generator is not None:
+        _generator.retriever = OrionRetriever(_generator.config)
 
 
 def reset_retriever():

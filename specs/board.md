@@ -12,9 +12,9 @@
 | 06-documents | done | 02 | 3 | [below](#06-documents) |
 | 07-ingestion-report | done | 06 | 4 | [below](#07-ingestion-report) |
 | 08-cleaner-text | done | 07 | 5 | [below](#08-cleaner-text) |
-| 09-nothing-found | done | 05, 08 | 6 | |
-| 10-settings | building | 07, 09 | 7 | |
-| 11-models-once | ready | 10 | 8 | |
+| 09-nothing-found | done | 05, 08 | 6 | [below](#09-nothing-found) |
+| 10-settings | done | 07, 09 | 7 | [below](#10-settings) |
+| 11-models-once | building | 10 | 8 | |
 | 12-ollama-messages | ready | 11 | 9 | |
 | 13-smoke-run | ready | all | 10 | |
 
@@ -118,3 +118,16 @@
 - **The page:** [the three labels](v2/evidence/09-labels.png), light and dark, after a reload, 1200 and 400 pixels wide. By script with the real Ollama: the label comes only at the end, stays while the next answer is written, and is under a stopped answer too. After 60 reloads it was there 60 times.
 - **Not disturbed by an ingest:** 171 questions while 61 files came in four times, twice after clearing: all found their passage, no search failed. That is with the models already loaded. `/api/query` loads them anew after every ingest and then fails with "Cannot copy out of meta tensor", which ticket 11 ends.
 - **The tests notice:** 22 rules broken one at a time, a test fails each time. 415 tests pass. 82 type errors in the frontend, as before.
+
+### 10-settings
+2026-12-29. Real API processes on temporary folders, with the real models, Chroma and Ollama, on 34 small documents. The same script on `pre-v2` fails 17 of the 22 checks that it can run.
+- **The switches,** through chat, `/api/ask` and `/api/query`: reranking off, and the reranker isn't called; hybrid off, and a word that only the keyword search finds isn't found; on again, both are back, without a restart. `pre-v2` ignores both, except reranking in `/api/query`.
+- **Every value:** all 42 of the page and the 6 of the language model changed, saved, the process started again: all there. Never saved: the embedding model and the folder of the index.
+- **Combinations:** a chunk size of 800 alone gives 400 with the reason and changes nothing. The same in the file: chunking has its defaults, the other saved values count.
+- **Order:** default, saved value and variable, for a number, a switch and a text. `locked` names the three, a change gives 409.
+- **Reset,** on one socket that was open all the time: a changed value for retrieval, reranker, answers, vector store and chunking takes effect and is gone after the reset; for embedding and GPU, which nothing in a chat shows, the value is read. After each category and after "all", chat, `/api/ask` and `/api/query` find the same documents as at the start. On `pre-v2`, the resets of the reranker, the answers and the vector store don't reach the open chat, and nothing is found any more.
+- **Files:** cut off, empty, with an unknown key, with text for a number: the app starts, the good values count, one line in the log each. A damaged file is renamed, and the page says so once. A saved collection name or reranker model that fails only in use: the app starts, and a reset brings the documents back.
+- **Write-protected file:** 500 with the reason, also for the reset and the language model, and the old values run. Afterwards it works again.
+- **Lyra:** all 108 questions give the same passages and scores as with the old defaults, asked both ways in one process. Between processes that can't be shown, because Chroma's search is approximate: six starts of the old code gave five different sets of candidates. Four runs of Lyra with the old code found 66 of 84, three with the new one 65, 66 and 66.
+- **The page:** [nine screenshots](v2/evidence/10-settings.png), and 18 checks by script, light and dark, 1200 and 400 pixels wide: saved, save failed, locked values, the read-only model, the note about a damaged file, a value out of its range on another tab, no backend. On the page of the models: the choice is there after a restart, and a limit for the answer can be taken away again.
+- **The tests notice:** 33 rules broken one at a time, a test fails each time. `test/api/test_settings.py`, `test/unit/test_retriever_candidate_pool.py`, `test/unit/test_embedding_cache.py`. 478 tests pass. 82 type errors in the frontend, as before.

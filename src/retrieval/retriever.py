@@ -282,22 +282,21 @@ class OrionRetriever:
         self,
         query_text: str,
         k: int = 5,
-        search_type: str = "hybrid",
-        enable_reranking: bool = True,
+        search_type: str | None = None,
+        enable_reranking: bool | None = None,
         enable_mmr: bool | None = None,
         request_id: str | None = None,
         trace: Optional["QueryTrace"] = None,
     ) -> tuple[list[SearchResult], TimingBreakdown]:
         """
-        Query the knowledge base.
+        Query the knowledge base. An option that isn't given is as config.rag.retrieval says.
 
         Args:
             query_text: The search query string
             k: Number of results to return (default: 5)
-            search_type: Type of search - 'semantic' or 'hybrid' (default: 'hybrid')
-            enable_reranking: Whether to apply reranking (default: True)
-            enable_mmr: Whether to apply MMR diversity. If None, uses
-                config.rag.retrieval.enable_mmr
+            search_type: Type of search - 'semantic' or 'hybrid'
+            enable_reranking: Whether to apply reranking
+            enable_mmr: Whether to apply MMR diversity
             request_id: Optional correlation ID for this query, purely for
                 log context (see src/utilities/request_context.py) -- not
                 otherwise used inside this method.
@@ -317,8 +316,13 @@ class OrionRetriever:
         """
         import time
 
+        configured = self.config.rag.retrieval
+        if search_type is None:
+            search_type = "hybrid" if configured.enable_hybrid_search else "semantic"
+        if enable_reranking is None:
+            enable_reranking = configured.enable_reranking
         if enable_mmr is None:
-            enable_mmr = self.config.rag.retrieval.enable_mmr
+            enable_mmr = configured.enable_mmr
 
         # Initialize timing
         timing = TimingBreakdown()

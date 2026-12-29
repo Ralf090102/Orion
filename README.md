@@ -159,7 +159,9 @@ This downloads the official Python embeddable package into `python-runtime/` (gi
 
 ## Configuration
 
-Configuration is managed through environment variables or `src/utilities/config.py`:
+The app is configured on its settings page. What is saved there is kept in `settings.json` in the app-data directory (`./data` in a checkout), and holds only what differs from the defaults in `src/utilities/config.py`. "Reset to Defaults" forgets it again, except for the language model, which has a page of its own.
+
+Every value of the settings page and of the language model can also be set by an environment variable, which wins over a saved value and can't be changed on the page. The names are in `config.py`:
 
 ```bash
 # Address of the backend, for tests. It has no login: another host opens it to the network.
@@ -169,9 +171,9 @@ ORION_PORT=8000
 
 # Core settings
 ORION_GPU_ENABLED=true
-ORION_KNOWLEDGE_BASE_PATHS=./documents,./notes
 
 # Embedding settings
+# Only for a fresh folder: with another model, nothing in an existing index is found any more
 ORION_EMBEDDING_MODEL=all-MiniLM-L12-v2
 ORION_EMBEDDING_BATCH_SIZE=64
 
@@ -187,9 +189,7 @@ ORION_TTS_PROVIDER=piper
 ORION_TTS_DEFAULT_VOICE=en_US-amy-medium
 ```
 
-See [config.py](src/utilities/config.py) for all available options.
-
-The app and the CLI's `query` and `ask` don't read the embedding and retrieval variables yet. There, the settings page changes the values until the next restart, and `config.py` holds the defaults.
+The command line (`run.py`) reads neither the saved settings nor most of the variables. It uses the defaults in `config.py`.
 
 ---
 

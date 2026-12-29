@@ -4,6 +4,7 @@ Pydantic models for Settings API endpoints.
 Models for reading and updating system configuration dynamically.
 """
 
+import re
 from datetime import datetime
 
 from pydantic import BaseModel, Field, field_validator
@@ -209,6 +210,17 @@ class GenerationSettingsUpdate(BaseModel):
     max_total_tokens: int | None = Field(None, ge=512, le=32768, description="Context window (512-32768)")
     reserve_tokens_for_response: int | None = Field(None, ge=128, le=4096, description="Reserve tokens (128-4096)")
 
+    @field_validator("citation_format")
+    @classmethod
+    def validate_citation_format(cls, v: str | None) -> str | None:
+        """Every prompt is built with it, so a wrong one breaks every answer."""
+        if v is not None:
+            try:
+                v.format(index=1, source="a source")
+            except (LookupError, ValueError, AttributeError) as e:
+                raise ValueError("citation_format can only contain {index} and {source}") from e
+        return v
+
     @field_validator("mode")
     @classmethod
     def validate_mode(cls, v: str | None) -> str | None:
@@ -252,6 +264,14 @@ class VectorStoreSettingsUpdate(BaseModel):
     collection_name: str | None = Field(None, min_length=1, description="Collection name")
     distance_metric: str | None = Field(None, description="Distance metric")
     batch_size: int | None = Field(None, ge=1, le=256, description="Batch size (1-256)")
+
+    @field_validator("collection_name")
+    @classmethod
+    def validate_collection_name(cls, v: str | None) -> str | None:
+        """Chroma's own rule. It refuses such a name only at the next search."""
+        if v is not None and not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{1,510}[a-zA-Z0-9]", v):
+            raise ValueError("collection_name must have 3 to 512 letters, digits, '.', '_' or '-', no sign at the ends")
+        return v
 
     @field_validator("distance_metric")
     @classmethod
@@ -303,6 +323,11 @@ class SettingsResponse(BaseModel):
     vectorstore: VectorStoreSettings
     gpu: GPUSettings
     last_updated: datetime | None = Field(None, description="Last settings update timestamp")
+    locked: list[str] = Field(
+        default_factory=list,
+        description="The values an environment variable sets, such as retrieval.default_k. They can't be changed.",
+    )
+    notice: str | None = Field(None, description="What went wrong with the saved settings at the start, said once")
 
     class Config:
         json_schema_extra = {
@@ -344,11 +369,7 @@ class SettingsUpdateResponse(BaseModel):
 
     status: str = Field(..., description="Update status")
     message: str = Field(..., description="Human-readable message")
-    updated_categories: list[str] = Field(..., description="Categories that were updated")
-    requires_restart: list[str] = Field(
-        default_factory=list,
-        description="Components that require restart/re-initialization",
-    )
+    updated_categories: list[str] = Field(..., description="Categories with a changed value")
     warnings: list[str] = Field(
         default_factory=list,
         description="Warnings about settings changes",
@@ -360,9 +381,8 @@ class SettingsUpdateResponse(BaseModel):
             "example": {
                 "status": "success",
                 "message": "Settings updated successfully",
-                "updated_categories": ["retrieval", "llm"],
-                "requires_restart": ["retriever"],
-                "warnings": ["Changing chunking settings requires re-ingestion"],
+                "updated_categories": ["retrieval", "chunking"],
+                "warnings": ["Changed chunking applies to documents that are ingested from now on."],
                 "settings": {"embedding": {}, "retrieval": {}},
             }
         }
@@ -399,47 +419,6 @@ class SettingsResetResponse(BaseModel):
                 "status": "success",
                 "message": "Settings reset to defaults",
                 "reset_categories": ["all"],
-                "settings": {},
-            }
-        }
-
-
-# ========== SAVE/LOAD RESPONSES ==========
-class SettingsSaveResponse(BaseModel):
-    """Response after saving settings to file."""
-
-    status: str = Field(..., description="Save status")
-    message: str = Field(..., description="Human-readable message")
-    file_path: str = Field(..., description="Path where settings were saved")
-    timestamp: datetime = Field(..., description="Save timestamp")
-
-    class Config:
-        json_schema_extra = {
-            "example": {
-                "status": "success",
-                "message": "Settings saved successfully",
-                "file_path": "./data/settings.json",
-                "timestamp": "2026-01-25T10:30:00Z",
-            }
-        }
-
-
-class SettingsLoadResponse(BaseModel):
-    """Response after loading settings from file."""
-
-    status: str = Field(..., description="Load status")
-    message: str = Field(..., description="Human-readable message")
-    file_path: str = Field(..., description="Path from which settings were loaded")
-    loaded_at: datetime = Field(..., description="Load timestamp")
-    settings: SettingsResponse = Field(..., description="Loaded settings")
-
-    class Config:
-        json_schema_extra = {
-            "example": {
-                "status": "success",
-                "message": "Settings loaded successfully",
-                "file_path": "./data/settings.json",
-                "loaded_at": "2026-01-25T10:30:00Z",
                 "settings": {},
             }
         }

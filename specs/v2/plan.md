@@ -90,3 +90,8 @@ The numbers R1 to R16 in the tickets are the rows of that review.
 - 2026-12-29, 09: the socket sends `metadata` before an error too. The part of an answer that was written before the error then has its label at once, and not only after a reload.
 - 2026-12-29, 09: an index of nothing but numbers and signs made the keyword search divide by zero. It was hidden before, and would now be `failed`. Such an index is searched by meaning alone.
 - 2026-12-29, 11: during an ingest, `/api/query` answered every question with an error, because each one loads the models again beside the ingest. Added to the ticket's checks: no search fails while files come in.
+- 2026-12-29, 10: two files outside its list. `backend/saved_settings.py` is new and holds the order, the checks and the file. `frontend/src/routes/models/+page.svelte`: a refused choice of a model made that page ask again without an end.
+- 2026-12-29, 10: the app reads the variables of the values on the settings page and of the language model, and no others from `config.py`, such as the address of Ollama. Until now it read none.
+- 2026-12-29, 10: Lyra can't show "no question changed" between two runs, because Chroma's search is approximate (numbers on the board). Checked in one process instead.
+- 2026-12-29, 10: a citation format or a collection name that would make every answer or search fail is refused.
+- 2026-12-29, 10: the settings page no longer shows values of its own when the backend can't be reached, since "Save" would now keep them, and it no longer turns the GPU on by itself. It says when there is one.
