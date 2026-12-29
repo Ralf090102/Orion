@@ -71,5 +71,5 @@
 - **Errors:** the model process killed while it wrote, and Ollama off: words and error, or only the error, [in the page](v2/evidence/05-error.png), also after a reload. The next prompt has the words, not the error.
 - **Voice:** with Ollama off and a sound file as the microphone, three spoken questions in a row are taken, each after an error.
 - **Deleting an answering chat:** no session, message or trace is left once the answer has ended. **Another socket** can stop it, and gets the same `done`.
-- **In the real page** (22 checks by script): [stopped, after a reload](v2/evidence/05-stopped-reload.png); [left and come back](v2/evidence/05-still-answering.png), then the answer by itself, and once Stop; the box is free 54 to 71 ms after Stop; [refused](v2/evidence/05-refused.png), with the question back in the box.
+- **In the real page** (19 checks by script): [stopped, after a reload](v2/evidence/05-stopped-reload.png); [left and come back](v2/evidence/05-still-answering.png), then the answer by itself, and once Stop; the box is free 54 to 71 ms after Stop; [refused](v2/evidence/05-refused.png), with the question back in the box.
 - 230 tests pass. 85 type errors in the frontend before and after.
