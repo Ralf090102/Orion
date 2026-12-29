@@ -37,6 +37,9 @@ Driven by script in the installed window, with three made-up files, which are re
 | Offline, with a proxy that refuses and writes down who asks | answered from the document, nobody was asked |
 | At the end | chat, documents and settings as before the walk |
 
+## Installed again after the bug sweep
+The installer was built anew from `2ceb432` and run over the first 0.2.0, silently: 176 s, and no file in the data folder changed. The installed `backend` and `src` are the same as in the repository. Opened once: chat, documents, passages and settings have the same fingerprints as before.
+
 ## Still to repeat
 - **Leaving a chat while it answers, and asking in another one:** the first chat's answer was complete, the second's took longer than the 90 seconds the script waited, because a game was using the graphics card. In the test window both passed.
 - **The first question after a start,** three times, for the same reason.

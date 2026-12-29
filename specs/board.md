@@ -16,7 +16,7 @@
 | 10-settings | done | 07, 09 | 7 | [below](#10-settings) |
 | 11-models-once | done | 10 | 8 | [below](#11-models-once) |
 | 12-ollama-messages | done | 11 | 9 | [below](#12-ollama-messages) |
-| 13-smoke-run | building | all | 10 | |
+| 13-smoke-run | building | all | 10 | [below](#13-smoke-run) |
 
 `ready` = specified and buildable once its dependencies are `done`. v1 is the app up to `a2dfd52` (tag `pre-v2`), built before this folder existed.
 
@@ -156,3 +156,14 @@
 - **Voice:** the message is shown, the next question is sent, and it is answered once Ollama runs. The microphone and the speech recognition were stand-ins.
 - **"Backend not connected"** comes 5 s after the API ends and goes within 4.5 s of its start.
 - **The tests notice:** 23 rules broken one at a time, 23 make a test fail. `test/unit/test_ollama_is_asked_first.py`, `test/api/test_ollama_messages.py`, `test/api/test_health.py`. 504 tests pass. The type errors of the frontend are 82, as before.
+
+### 13-smoke-run
+2026-12-29. Details in [`evidence/smoke.md`](v2/evidence/smoke.md), before and after in [`evidence/summary.md`](v2/evidence/summary.md).
+- **Backup first:** 12 files, 8,591,969 bytes, each the same as the original, and its chat database opens. It stays until the user says that it may go.
+- **Installed over 0.1.2:** the app reports 0.2.0. The chat reads the same (compared by fingerprint), 6 documents and 829 passages as before, cosine as before. 40 messages and 4 traces of deleted chats are gone.
+- **Nothing was ingested again:** the folder of the 6 documents no longer exists. They stay, marked "File not found".
+- **The walk** through the installed window, by script: add, edit, delete, a question with and one without an answer in the documents, stop, a setting over a restart, reset, Ollama off and on, offline. All as expected.
+- **The commands in "Testing Orion from outside"** were run as written in a fresh PowerShell.
+- **On the bundled Python,** which has newer libraries: all 582 tests, and the checks of tickets 03 and 06 to 12.
+- **Bug sweep** over the whole version, then over its fixes: 18 findings, all fixed, each with a test that failed first. The installer was then built again and installed.
+- **Open:** two chats at once in the installed app, and the time to the first word after three starts. Both need the graphics card, which a game was using. Then the user's look at the app.
