@@ -1,7 +1,8 @@
 # Backlog
 
 ## For v3 (after Lyra v4 and Libra v2)
-- **The reranker's cutoff.** Without it, 76 of 84 right passages are in the prompt instead of 60, and 15 of 16 questions gained got a right answer instead of 2; but 2 of 12 good answers got worse, in 7 of 10 repeats. Why later: nothing measures answers yet.
+- **The reranker's cutoff.** Without it, 76 of 84 right passages are in the prompt instead of 60, and 15 of 16 questions gained got a right answer instead of 2; but 2 of 12 good answers got worse, in 7 of 10 repeats. In between, at -5, 72 of 84 are found instead of 67, and 14 of 24 questions without an answer get no passage instead of 18 (2026-12-31, up to five passages). Why later: nothing measures answers yet.
+- **The chat prompt seldom says that the documents don't have the answer.** 13 questions that the test documents don't answer, passages at a cutoff of -8, `mistral:latest`, three answers each (2026-12-31): the chat page's prompt says so in 14 of 39 answers, the one of `/api/ask` in 31 of 39 (p = 0.016 by question). Both make up numbers, names or sources, in 27 and 22 of 39, though both prompts tell the model not to invent sources. A language model judged the answers without knowing the prompt. Why later: Lyra v4 will compare the old prompt with a new one.
 - **Chunk size.** 57 of 232 passages are longer than the 128 tokens the embedding model reads, so their ends don't count in semantic search.
 - **The keyword search hardly counts.** It weighs 0.2 and the search by meaning 0.8, so each of the 20 passages found by meaning ranks above every passage that only the keyword search finds. For 62 of the 108 test questions, no such passage reaches the reranker (2026-12-29).
 - What Libra finds in Orion.
