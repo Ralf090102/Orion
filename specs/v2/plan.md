@@ -115,3 +115,9 @@ The numbers R1 to R16 in the tickets are the rows of that review.
   - belongs to 10: if `settings.json` couldn't be opened, the next save replaced all saved values. Now it is refused, and opening the settings page reads them again. Another distance metric gave wrong scores for good: the index now keeps its own until it is cleared. "Candidates" above 20 changed nothing in the search by meaning.
   - belongs to 12: with only the reranker missing, the page said that the documents can't be searched. The models page could say for 90 seconds that Ollama is off when it was on again.
   - Lyra gives the same numbers as before, 0 questions won or lost.
+
+## Post-release
+- 2027-01-01 (the user): the chat prompt ends with a stricter rule when there are passages: every fact from the documents, or one sentence that they don't have it (`ONLY_FROM_DOCUMENTS` in `src/generation/prompt_builder.py`).
+  - **Measured with Lyra 0.4.0** on a copy of the index, 108 questions, `mistral:latest`, one answer each, judged by Claude without knowing the prompt: something serious is made up in 36 of 108 answers instead of 56 (23 questions won, 3 lost, p < 0.001). 65 of 84 are right instead of 66 (2 won, 3 lost). Of the 24 questions that the documents don't answer, 21 are told so instead of 18. The user read ten answers of that comparison, one of them with this rule, and agreed with each label.
+  - **Messages that aren't questions to the documents** (follow-ups, "what are my cats called?", small tasks, an attached file) get the rule too if a passage is found, which happened for 10 of 23. 96 answers, half with the old prompt, read without knowing which: one failed with the old prompt and two with the new, each by saying that the documents don't have what the user had told in the chat. So a large harm is ruled out, a small one isn't.
+  - **Not covered:** voice, and the prompt of `/api/ask` (backlog).

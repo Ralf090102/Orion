@@ -1,7 +1,8 @@
-"""What the model is told when no passage is in its prompt.
+"""What the model is told when no passage is in its prompt, and when the passages may lack the answer.
 
-The search and the model are faked. Whether a real model does what it is told was measured on
-2026-12-29 with Mistral: specs/v2/evidence/nothing-found.md.
+The search and the model are faked. Whether a real model does what it is told was measured with Mistral:
+without passages on 2026-12-29 (specs/v2/evidence/nothing-found.md), with them on 2026-12-31
+(specs/v2/plan.md, Post-release).
 """
 
 import pytest
@@ -87,6 +88,23 @@ def test_with_passages_the_default_prompt_stays(prompt, voice):
     assert "Use the provided context" in text
     assert "It opens at seven." in text
     assert "in your first sentence" not in text
+
+
+def test_with_passages_the_last_instruction_is_to_add_nothing_of_its_own(prompt):
+    """Word for word what was measured, and in the same place. Another wording has to be measured again."""
+    text, _ = prompt(lambda: [PASSAGE])
+
+    instructions = text.partition("\nRelevant information from knowledge base:")[0]
+    assert instructions.endswith(
+        "\n\nMOST IMPORTANT: Every fact in your answer must come from the user's documents. If they don't hold what was "
+        "asked, say so in one sentence and stop there: add no facts, numbers, names or steps of your own."
+    )
+
+
+@VOICE
+@pytest.mark.parametrize("options", [{}, {"attachment": True}, {"rag_mode": "never"}], ids=["none", "attachment", "off"])
+def test_without_passages_it_may_answer_from_what_it_knows(prompt, options, voice):
+    assert "must come from the user's documents" not in prompt(voice_mode=voice, **options)[0]
 
 
 @VOICE
