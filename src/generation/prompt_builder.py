@@ -53,6 +53,12 @@ SAY_SO = (
     "answer from general knowledge, but say that it does not come from their documents, and cite nothing."
 )
 
+# The last instruction when a text chat has passages, which may lack the answer. Measured in this wording and place.
+ONLY_FROM_DOCUMENTS = (
+    "MOST IMPORTANT: Every fact in your answer must come from the user's documents. If they don't hold what was "
+    "asked, say so in one sentence and stop there: add no facts, numbers, names or steps of your own."
+)
+
 if TYPE_CHECKING:
     from src.utilities.config import OrionConfig
 
@@ -314,7 +320,8 @@ class PromptBuilder:
                 "• Keep responses concise unless the user asks for details\n"
                 "• It's okay to use phrases like 'Yeah', 'Actually', 'So basically', etc.\n"
                 "• Avoid overly formal language, jargon, or academic tone unless specifically requested\n"
-                "• Feel free to acknowledge connections to previous messages ('Like we discussed earlier...')"
+                "• Feel free to acknowledge connections to previous messages ('Like we discussed earlier...')\n\n"
+                f"{ONLY_FROM_DOCUMENTS}"
             )
         else:
             system_prompt = (
